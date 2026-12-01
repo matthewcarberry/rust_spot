@@ -28,6 +28,9 @@ pub enum Request {
     PlayInContext { device: String, context_uri: String, track_uri: String },
     /// Play an explicit list of tracks from `offset` (Liked Songs, search results).
     PlayUris { device: String, uris: Vec<String>, offset: usize },
+    AddToPlaylist { playlist_id: String, playlist_name: String, uri: String },
+    /// The account's recently played songs, for the queue panel.
+    LoadRecent,
 }
 
 /// Everything on an artist's page.
@@ -51,6 +54,9 @@ pub enum Response {
     Search { query: String, results: SearchResults },
     /// Web API playback failed, so the UI should fall back to Soloist's `play uri`.
     PlayFallback { uri: String, reason: String },
+    /// A song was added to a playlist.
+    Added { playlist_id: String, playlist_name: String },
+    Recent(Vec<Track>),
     Error(String),
 }
 
@@ -195,6 +201,15 @@ fn handle(api: &mut Option<Api>, req: Request) -> Option<Response> {
                         Err(e) => Response::PlayFallback { uri: first, reason: e.to_string() },
                     }
                 }
+                Request::AddToPlaylist { playlist_id, playlist_name, uri } => match a.add_to_playlist(&playlist_id, &uri) {
+                    Ok(()) => Response::Added { playlist_id, playlist_name },
+                    Err(e) => Response::Error(format!("Couldn't add to {playlist_name}: {e}")),
+                },
+                Request::LoadRecent => match a.recently_played() {
+                    Ok(t) => Response::Recent(t),
+                    Err(ApiError::Unauthorized) => Response::NeedSignIn,
+                    Err(e) => Response::Error(format!("Couldn't load recently played: {e}")),
+                },
                 Request::Restore { .. } | Request::SignIn { .. } | Request::SignOut => unreachable!(),
             })
         }

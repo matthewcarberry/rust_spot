@@ -14,7 +14,7 @@ fn art(kind: &str, i: usize) -> Option<String> {
         .map(|d| format!("{}/{}.jpg?{kind}{i}", d.trim_end_matches('/'), i % 10))
 }
 
-fn track(i: usize) -> Track {
+pub fn track(i: usize) -> Track {
     Track {
         uri: format!("spotify:track:demo{i}"),
         name: format!("Demo Song {i}"),
@@ -41,6 +41,9 @@ pub fn playlists() -> Vec<Playlist> {
             owner: "matt".into(),
             image: art("p", i),
             total: Some(30),
+            owner_id: "matt".into(),
+            collaborative: false,
+            editable: i % 2 == 0,
         })
         .collect()
 }
@@ -54,6 +57,7 @@ pub fn home() -> Home {
         subtitle: "Artist".into(),
         image: art("a", i),
         links: Vec::new(),
+        album: None,
     };
     let album = |i: usize| {
         Album { id: format!("al{i}"), uri: format!("spotify:album:al{i}"), name: format!("Example Album {i}"),
@@ -71,7 +75,7 @@ pub fn home() -> Home {
         followed: (10..16).map(artist).collect(),
         shows: (0..4)
             .map(|i| Item { kind: Kind::Show, id: format!("s{i}"), uri: format!("spotify:show:s{i}"),
-                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: art("s", i), links: Vec::new() })
+                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: art("s", i), links: Vec::new(), album: None })
             .collect(),
     }
 }
@@ -86,6 +90,7 @@ pub fn artist_page() -> crate::worker::ArtistPage {
             subtitle: "Artist".into(),
             image: art("a", 1),
             links: Vec::new(),
+            album: None,
         },
         albums: (0..9)
             .map(|i| Album { id: format!("al{i}"), uri: format!("spotify:album:al{i}"), name: format!("Example Album {i}"),
@@ -120,5 +125,6 @@ pub fn list() -> TrackList {
         context_uri: Some("spotify:playlist:p0".into()),
         tracks: (0..40).map(track).collect(),
         note: None,
+        links: Vec::new(),
     }
 }

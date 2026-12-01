@@ -67,6 +67,8 @@ pub struct Item {
     /// (name, uri) of the artists named at the end of `subtitle`, so cards
     /// can make each name a link.
     pub links: Vec<(String, String)>,
+    /// (name, uri) of a song's album, so its title can link there.
+    pub album: Option<(String, String)>,
 }
 
 /// Everything shown on Home besides the user's playlists.
@@ -90,6 +92,10 @@ pub struct Playlist {
     pub owner: String,
     pub image: Option<String>,
     pub total: Option<u64>,
+    pub owner_id: String,
+    pub collaborative: bool,
+    /// True when the signed-in user can add songs (they own it or collaborate).
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -132,11 +138,14 @@ pub struct TrackList {
     pub tracks: Vec<Track>,
     /// Set when Spotify withheld the contents (playlists you don't own).
     pub note: Option<String>,
+    /// (name, uri) of the artists at the start of `subtitle` (albums), shown as links.
+    pub links: Vec<(String, String)>,
 }
 
 pub struct Api {
     client_id: String,
     token: Token,
+    user_id: String,
 }
 
 #[derive(Debug)]
@@ -247,6 +256,7 @@ impl Playlist {
             subtitle: format!("By {}", self.owner),
             image: self.image.clone(),
             links: Vec::new(),
+            album: None,
         }
     }
 }
@@ -265,6 +275,7 @@ impl Album {
             },
             image: self.image.clone(),
             links: self.artist_list.clone(),
+            album: None,
         }
     }
 }
@@ -279,6 +290,7 @@ impl Artist {
             subtitle: "Artist".into(),
             image: self.image.clone(),
             links: Vec::new(),
+            album: None,
         }
     }
 }
@@ -299,6 +311,7 @@ fn parse_show(v: &Value) -> Option<Item> {
         subtitle: "Podcast".into(),
         image: image(v, 64),
         links: Vec::new(),
+        album: None,
     })
 }
 
@@ -322,6 +335,9 @@ fn parse_playlist(v: &Value) -> Option<Playlist> {
             .unwrap_or_default(),
         image: image(v, 64),
         total,
+        owner_id: v.get("owner").map(|o| s(o, "id")).unwrap_or_default(),
+        collaborative: v.get("collaborative").and_then(Value::as_bool).unwrap_or(false),
+        editable: false,
     })
 }
 
@@ -349,7 +365,7 @@ fn parse_artist(v: &Value) -> Artist {
 
 impl Api {
     pub fn new(client_id: String, token: Token) -> Self {
-        Self { client_id, token }
+        Self { client_id, token, user_id: String::new() }
     }
 
     fn ensure_fresh(&mut self) -> Result<()> {
@@ -370,6 +386,7 @@ impl Api {
                 ("GET", _) => http().get(url).header("Authorization", &auth).call(),
                 ("PUT", Some(b)) => http().put(url).header("Authorization", &auth).send_json(b),
                 ("PUT", None) => http().put(url).header("Authorization", &auth).send_empty(),
+                ("POST", Some(b)) => http().post(url).header("Authorization", &auth).send_json(b),
                 ("DELETE", _) => http().delete(url).header("Authorization", &auth).call(),
                 _ => unreachable!("unsupported method"),
             };
@@ -439,12 +456,43 @@ impl Api {
 
     pub fn me(&mut self) -> Result<String> {
         let v = self.get("/me")?;
+        self.user_id = s(&v, "id");
         let name = s(&v, "display_name");
         Ok(if name.is_empty() { s(&v, "id") } else { name })
     }
 
     pub fn my_playlists(&mut self) -> Result<Vec<Playlist>> {
-        self.paged("/me/playlists?limit=50", 1000, parse_playlist)
+        let me = self.user_id.clone();
+        let mut lists = self.paged("/me/playlists?limit=50", 1000, parse_playlist)?;
+        for p in &mut lists {
+            p.editable = p.collaborative || (!me.is_empty() && p.owner_id == me);
+        }
+        Ok(lists)
+    }
+
+    /// Adds one song or episode to the end of a playlist.
+    pub fn add_to_playlist(&mut self, playlist_id: &str, uri: &str) -> Result<()> {
+        self.request(
+            "POST",
+            &format!("{API}/playlists/{}/items", urlencoding::encode(playlist_id)),
+            Some(json!({ "uris": [uri] })),
+        )
+        .map(|_| ())
+    }
+
+    /// The last 50 songs played on this account, newest first. A song
+    /// played several times in a row is listed once.
+    pub fn recently_played(&mut self) -> Result<Vec<Track>> {
+        let v = self.get("/me/player/recently-played?limit=50")?;
+        let mut out: Vec<Track> = Vec::new();
+        for it in v.get("items").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(t) = it.get("track").and_then(|t| parse_track(t, None))
+                && out.last().is_none_or(|l| l.uri != t.uri)
+            {
+                out.push(t);
+            }
+        }
+        Ok(out)
     }
 
     pub fn liked_songs(&mut self) -> Result<TrackList> {
@@ -456,6 +504,7 @@ impl Api {
             context_uri: None,
             tracks,
             note: None,
+            links: Vec::new(),
         })
     }
 
@@ -483,6 +532,7 @@ impl Api {
             context_uri: Some(info.uri),
             tracks,
             note,
+            links: Vec::new(),
         })
     }
 
@@ -505,6 +555,7 @@ impl Api {
             context_uri: Some(album.uri),
             tracks,
             note: None,
+            links: album.artist_list,
         })
     }
 
@@ -685,6 +736,7 @@ impl Api {
             context_uri: Some(show.uri),
             tracks,
             note: None,
+            links: Vec::new(),
         })
     }
 
