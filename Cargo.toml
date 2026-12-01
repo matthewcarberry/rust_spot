@@ -1,6 +1,6 @@
 [package]
 name = "rust_spot"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A lightweight desktop music player for Spotify, built on Spotify Soloist"
 license = "MIT"
@@ -19,6 +19,10 @@ urlencoding = "2"
 dirs = "6"
 open = "5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[features]
+# Fake data (RUST_SPOT_DEMO=1) in release builds, used by the CI memory test.
+demo = []
 
 [profile.release]
 opt-level = 3

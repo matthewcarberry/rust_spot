@@ -1,6 +1,6 @@
 //! All drawing: top bar, library sidebar, main views, Now Playing panel and player bar.
 
-use crate::api::{Item, Kind, Track, TrackList};
+use crate::api::{Album, Item, Kind, Track, TrackList};
 use crate::app::{Auth, HomeFilter, LibFilter, RightPanel, RustSpot, Section, View};
 use crate::config;
 use crate::icons::{self, Icon};
@@ -601,9 +601,14 @@ fn right_panel(app: &mut RustSpot, ui: &mut Ui, panel: RightPanel) {
                 }
             });
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().id_salt("np").auto_shrink([false, false]).show(ui, |ui| match panel {
-                RightPanel::NowPlaying => now_playing(app, ui),
-                RightPanel::Queue => queue(app, ui),
+            egui::ScrollArea::vertical().id_salt("np").auto_shrink([false, false]).show(ui, |ui| {
+                // Leave room for the scroll bar; content that is exactly as
+                // wide as the panel makes the resizable panel creep wider.
+                ui.set_max_width(ui.available_width() - 10.0);
+                match panel {
+                    RightPanel::NowPlaying => now_playing(app, ui),
+                    RightPanel::Queue => queue(app, ui),
+                }
             });
         });
 }
@@ -663,7 +668,9 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
                 });
             });
             ui.add_space(6.0);
-            queue_row(app, ui, &next, false);
+            if queue_row(app, ui, &next, false) {
+                app.jump_in_queue(0);
+            }
         });
     }
     if !item.parent_name.is_empty() {
@@ -678,13 +685,47 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
             }
         });
     }
+    about_artist(app, ui, &item);
+}
+
+/// "About the artist": a wide picture with the name; opens the artist page.
+fn about_artist(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item) {
+    let Some((name, uri)) = item.artist_list.first().cloned() else { return };
+    let Some(info) = app.artist_info.get(&uri).cloned() else { return };
+    ui.add_space(12.0);
+    // A little under the full width, so the resizable panel doesn't grow to fit it.
+    let w = (ui.available_width() - 2.0).floor();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, w * 0.62 + 52.0), Sense::click());
+    ui.painter().rect_filled(rect, 8, if resp.hovered() { HOVER } else { ELEVATED });
+    let img = Rect::from_min_size(rect.min, Vec2::new(w, w * 0.62));
+    // Crop the square picture to the card's shape, keeping the top (faces).
+    let px = w * ui.ctx().pixels_per_point();
+    if let Some(tex) = app.texture(info.image.as_deref(), px) {
+        egui::Image::from_texture((tex.id(), img.size()))
+            .uv(Rect::from_min_max(Pos2::new(0.0, 0.05), Pos2::new(1.0, 0.67)))
+            .corner_radius(egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
+            .paint_at(ui, img);
+    }
+    let p = ui.painter();
+    // Darken the top of the picture so the heading stays readable.
+    let shade = Rect::from_min_size(img.min, Vec2::new(w, 56.0));
+    p.add(vertical_gradient(shade, Color32::from_black_alpha(150), Color32::TRANSPARENT));
+    theme::text(p, img.left_top() + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "About the artist",
+        theme::bold_font(15.0), TEXT, w - 28.0);
+    theme::text(p, Pos2::new(rect.left() + 14.0, img.bottom() + 26.0), Align2::LEFT_CENTER, &name,
+        theme::bold_font(16.0), TEXT, w - 28.0);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        app.open_uri(&uri, &name);
+    }
 }
 
 fn queue(app: &mut RustSpot, ui: &mut Ui) {
     ui.label(RichText::new("Now playing").family(theme::bold()).size(15.0));
     ui.add_space(4.0);
     match app.player.item.clone() {
-        Some(item) => queue_row(app, ui, &item, true),
+        Some(item) => {
+            queue_row(app, ui, &item, true);
+        }
         None => {
             ui.label(RichText::new("Nothing playing").color(SUBTEXT));
         }
@@ -701,13 +742,18 @@ fn queue(app: &mut RustSpot, ui: &mut Ui) {
     if upcoming.is_empty() {
         ui.label(RichText::new("The queue is empty").color(SUBTEXT));
     }
-    for item in &upcoming {
-        queue_row(app, ui, item, false);
+    for (i, item) in upcoming.iter().enumerate() {
+        if queue_row(app, ui, item, false) {
+            app.jump_in_queue(i);
+        }
     }
 }
 
-fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
+/// Paints one queue row. Returns true when an upcoming row was clicked.
+fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool) -> bool {
+    let sense = if current { Sense::hover() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), sense);
+    let resp = if current { resp } else { resp.on_hover_text("Play this song now").on_hover_cursor(egui::CursorIcon::PointingHand) };
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6, HOVER);
     }
@@ -719,6 +765,7 @@ fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: boo
     theme::text(p, Pos2::new(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &item.name, theme::font(14.5),
         if current { accent() } else { TEXT }, w);
     theme::text(p, Pos2::new(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &item.artists, theme::font(13.0), SUBTEXT, w);
+    !current && resp.clicked()
 }
 
 fn heart(app: &mut RustSpot, ui: &mut Ui, uri: &str, size: f32) {
@@ -1028,6 +1075,8 @@ enum CardAction {
     None,
     Open,
     Play,
+    /// An artist name under the title was clicked: (uri, name).
+    Link(String, String),
 }
 
 /// A Spotify-style card: artwork, bold title, grey subtitle; a round play
@@ -1046,10 +1095,27 @@ fn card(app: &mut RustSpot, ui: &mut Ui, item: &Item, w: f32, playing: bool) -> 
     let p = ui.painter();
     theme::text(p, Pos2::new(img.left(), img.bottom() + 16.0), Align2::LEFT_CENTER, &item.title,
         theme::font(15.0), if playing { accent() } else { TEXT }, img.width());
-    theme::text_rows(p, Pos2::new(img.left(), img.bottom() + 27.0), &item.subtitle,
-        theme::font(13.0), SUBTEXT, img.width(), 1);
-
     let mut action = CardAction::None;
+    // Artist names are links when we know them (songs and albums), the
+    // rest of the subtitle (e.g. an album's year) is plain text.
+    let joined = item.links.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    match item.subtitle.strip_suffix(&joined).filter(|_| !item.links.is_empty()) {
+        Some(prefix) => {
+            let y = img.bottom() + 36.0;
+            let r = theme::text(p, Pos2::new(img.left(), y), Align2::LEFT_CENTER, prefix, theme::font(13.0), SUBTEXT, img.width());
+            let x = if prefix.is_empty() { img.left() } else { r.right() };
+            if let Some((uri, name)) = links(ui, Pos2::new(x, y), &item.links, "", theme::font(13.0), SUBTEXT,
+                img.right() - x, ("card", &item.uri))
+            {
+                action = CardAction::Link(uri, name);
+            }
+        }
+        None => {
+            theme::text_rows(p, Pos2::new(img.left(), img.bottom() + 27.0), &item.subtitle,
+                theme::font(13.0), SUBTEXT, img.width(), 1);
+        }
+    }
+
     let show_btn = resp.hovered() || playing;
     if show_btn {
         let c = img.right_bottom() - Vec2::new(30.0, 30.0);
@@ -1087,6 +1153,7 @@ fn card_grid(app: &mut RustSpot, ui: &mut Ui, items: &[Item], track_uris: Option
                     || (item.kind == Kind::Track && item.uri == playing_track);
                 match card(app, ui, item, w, playing) {
                     CardAction::None => {}
+                    CardAction::Link(uri, name) => app.open_uri(&uri, &name),
                     CardAction::Open | CardAction::Play if item.kind == Kind::Track => {
                         if let Some(uris) = track_uris {
                             app.play_uris(uris.to_vec(), idx);
@@ -1136,6 +1203,7 @@ fn track_items(tracks: &[Track]) -> Vec<Item> {
             title: t.name.clone(),
             subtitle: t.artists.clone(),
             image: t.image.clone(),
+            links: t.artist_list.clone(),
         })
         .collect()
 }
@@ -1503,7 +1571,7 @@ fn track_row(
             if playing { accent() } else { SUBTEXT });
     }
     let mut tx = cols.title.left();
-    if show_album || key == "search" {
+    if show_album || key == "search" || key.starts_with("top:") {
         let img = Rect::from_min_size(Pos2::new(tx, rect.center().y - 20.0), Vec2::splat(40.0));
         cover(app, ui, img, t.image.as_deref(), Icon::Note, 4.0);
         tx = img.right() + 12.0;
@@ -1587,11 +1655,12 @@ fn artist_view(app: &mut RustSpot, ui: &mut Ui, key: &str) {
     if !signed_in_gate(app, ui) {
         return;
     }
-    let Some((artist, albums)) = app.artists.get(key).cloned() else {
+    let Some(page) = app.artists.get(key).cloned() else {
         app.ensure_loaded();
         spinner_block(ui);
         return;
     };
+    let artist = &page.artist;
     let tint = header_color(app, artist.image.as_deref());
     let area = ui.max_rect();
     ui.painter().add(vertical_gradient(
@@ -1599,6 +1668,11 @@ fn artist_view(app: &mut RustSpot, ui: &mut Ui, key: &str) {
         tint,
         PANEL,
     ));
+    // Per-artist view state: "See more" on Popular, the Discography filter
+    // and whether Discography shows every row.
+    let state_id = ui.scope_id().with(("artist-state", key));
+    let (mut more, mut tab, mut all): (bool, u8, bool) = ui.ctx().data(|d| d.get_temp(state_id)).unwrap_or_default();
+
     egui::ScrollArea::vertical().id_salt(("artist", key)).auto_shrink([false, false]).show(ui, |ui| {
         let (hrect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 280.0), Sense::hover());
         let art = Rect::from_min_size(Pos2::new(hrect.left() + 24.0, hrect.bottom() - 24.0 - 220.0), Vec2::splat(220.0));
@@ -1615,13 +1689,88 @@ fn artist_view(app: &mut RustSpot, ui: &mut Ui, key: &str) {
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Play").clicked() {
                     app.play_uri(&artist.uri);
                 }
+                ui.add_space(12.0);
+                if theme::icon_button(ui, Icon::Shuffle, 24.0, app.player.shuffle, "Shuffle").clicked()
+                    && let Some(s) = &app.soloist
+                {
+                    s.set_shuffle(!app.player.shuffle);
+                }
             });
             ui.add_space(16.0);
-            section_header(ui, "Discography", false);
-            let items: Vec<Item> = albums.iter().map(|a| a.item()).collect();
-            card_grid(app, ui, &items, None, None);
+
+            // Popular: five songs, or ten after "See more".
+            let list_key = format!("top:{key}");
+            if !page.top.is_empty() && app.lists.contains_key(&list_key) {
+                section_header(ui, "Popular", false);
+                let current = app.player.item.as_ref().map(|i| i.uri.clone()).unwrap_or_default();
+                let n = if more { 10 } else { 5 };
+                for (i, t) in page.top.iter().take(n).enumerate() {
+                    track_row(app, ui, &list_key, i, t, 56.0, false, false, t.uri == current);
+                }
+                if page.top.len() > 5 {
+                    ui.add_space(4.0);
+                    let label = if more { "Show less" } else { "See more" };
+                    let r = ui.add(egui::Label::new(RichText::new(label).family(theme::bold()).size(13.5).color(SUBTEXT))
+                        .sense(Sense::click()));
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        more = !more;
+                    }
+                }
+                ui.add_space(24.0);
+            }
+
+            // Discography with the desktop app's filters.
+            let show_all = page.albums.len() > cols_for(ui);
+            if section_header(ui, "Discography", show_all) {
+                all = !all;
+            }
+            ui.horizontal(|ui| {
+                for (i, label) in ["Popular releases", "Albums", "Singles and EPs"].into_iter().enumerate() {
+                    if theme::chip(ui, label, tab == i as u8).clicked() {
+                        tab = i as u8;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            let mut albums: Vec<&Album> = page
+                .albums
+                .iter()
+                .filter(|a| match tab {
+                    1 => a.album_type == "album",
+                    2 => a.album_type != "album",
+                    _ => true,
+                })
+                .collect();
+            if tab == 0 {
+                albums.sort_by(|a, b| b.year.cmp(&a.year));
+            }
+            let items: Vec<Item> = albums
+                .iter()
+                .map(|a| {
+                    let kind = match a.album_type.as_str() {
+                        "single" => "Single",
+                        "compilation" => "Compilation",
+                        _ => "Album",
+                    };
+                    let mut item = a.item();
+                    item.subtitle = if a.year.is_empty() { kind.to_owned() } else { format!("{} · {kind}", a.year) };
+                    item.links.clear();
+                    item
+                })
+                .collect();
+            if items.is_empty() {
+                ui.label(RichText::new("Nothing here yet").color(SUBTEXT));
+            }
+            card_grid(app, ui, &items, None, if all { None } else { Some(1) });
+
+            if !page.playlists.is_empty() {
+                ui.add_space(16.0);
+                section_header(ui, &format!("Featuring {}", artist.title), false);
+                card_grid(app, ui, &page.playlists, None, Some(1));
+            }
         });
     });
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, (more, tab, all)));
 }
 
 // ----- Search -----
@@ -1887,6 +2036,9 @@ fn settings_view(app: &mut RustSpot, ui: &mut Ui) {
                 }
             ));
             ui.label(format!("Settings folder: {}", config::app_dir().display()));
+            ui.label(format!("Memory in use: {}", app.memory_readout()))
+                .on_hover_text("The first figure matches the Memory column in Task Manager");
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             ui.label(RichText::new(format!("rust_spot {}", env!("CARGO_PKG_VERSION"))).color(SUBTEXT));
         });
     });

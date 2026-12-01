@@ -5,12 +5,13 @@ mod api;
 mod app;
 mod auth;
 mod config;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "demo"))]
 mod demo;
 mod soloist;
 mod theme;
 mod ui;
 mod icons;
+mod mem;
 mod worker;
 
 fn main() -> eframe::Result<()> {
@@ -20,7 +21,10 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("rust_spot")
             .with_inner_size([1400.0, 880.0])
-            .with_min_inner_size([820.0, 560.0]),
+            .with_min_inner_size([820.0, 560.0])
+            // Our own small icon. Without one, eframe decodes and keeps its
+            // 512 px default icon (1 MB) for the life of the app.
+            .with_icon(app_icon()),
         // No MSAA/depth/stencil buffers: egui doesn't need them.
         multisampling: 0,
         depth_buffer: 0,
@@ -32,4 +36,30 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(app::RustSpot::new(cc)))),
     )
+}
+
+/// A 64 px disc in the default accent blue with three equaliser bars, drawn in code.
+fn app_icon() -> eframe::egui::IconData {
+    const N: usize = 64;
+    let mut rgba = vec![0u8; N * N * 4];
+    let c = (N as f32 - 1.0) / 2.0;
+    // (left x, top y) of each bar; bars run down to y = 44.
+    let bars = [(19.0, 26.0), (29.0, 18.0), (39.0, 30.0)];
+    for y in 0..N {
+        for x in 0..N {
+            let (fx, fy) = (x as f32, y as f32);
+            let d = ((fx - c).powi(2) + (fy - c).powi(2)).sqrt();
+            // Anti-aliased edge.
+            let alpha = (c + 0.5 - d).clamp(0.0, 1.0);
+            if alpha == 0.0 {
+                continue;
+            }
+            let bar = bars.iter().any(|&(bx, top)| fx >= bx && fx < bx + 6.0 && fy >= top && fy <= 44.0);
+            let rgb = if bar { [0, 0, 0] } else { theme::ACCENTS[0].1 };
+            let i = (y * N + x) * 4;
+            rgba[i..i + 3].copy_from_slice(&rgb);
+            rgba[i + 3] = (alpha * 255.0) as u8;
+        }
+    }
+    eframe::egui::IconData { rgba, width: N as u32, height: N as u32 }
 }

@@ -2,9 +2,9 @@
 
 A lightweight desktop music player for Spotify, written in Rust.
 
-rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**.
+rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**, and ideally under 80 MB in normal use.
 
-Version: **0.2.0**
+Version: **0.3.0**
 
 ## How it works
 
@@ -68,6 +68,9 @@ After this, Soloist remembers the session, so rust_spot works on its own from th
 - **Your Library:** the sidebar. Filter it by Playlists, Albums, Artists or Podcasts. Click its title to collapse it to covers only.
 - **Pinning Spotify-made playlists:** click **+** in Your Library and paste a Discover Weekly or Daily Mix link (Share > Copy link). Spotify doesn't let apps read the songs in its own mixes, so pinned items play but can't be opened.
 - **Now Playing panel (right):** large artwork, Next in queue, and a **Start radio** button.
+- **Queue:** click any upcoming song to jump straight to it.
+- **Artist pages:** Popular songs, the discography with Popular releases / Albums / Singles and EPs filters, and playlists featuring the artist. Artist names on song and album cards are links.
+- **About the artist** card at the bottom of the Now Playing panel.
 - **Artist and album names** are clickable everywhere.
 
 - **Double-click** a song, or click its number, to play it. Playback continues through the rest of the playlist or album.
@@ -107,8 +110,13 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 - The UI uses [egui](https://github.com/emilk/egui) with the OpenGL renderer instead of a web browser engine.
 - Long track lists are virtualised: only the visible rows are drawn.
-- Cover art is downloaded at full size for sharpness, then downscaled to the size it's shown at before it reaches the GPU. Thumbnails are held in a fixed 40 MB budget.
+- Cover art is downloaded at full size for sharpness, then downscaled to the size it's shown at before it reaches the GPU. Art is held in a 16 MB budget, and art that hasn't been on screen for 90 seconds is dropped.
 - Nothing redraws while music is paused. While playing, the window redraws only 4 times a second to move the progress bar.
+- Long playlists are read from Spotify one page at a time, so only one page of raw data is in memory at once.
+- On Windows, rust_spot hands pages it isn't using back to Windows (it trims its working set) about 15 seconds after start-up, after cover art finishes loading, and whenever you minimise or leave the window. Nothing is lost: a page that's needed again comes straight back.
+- **Settings → Status** shows the memory rust_spot is using. The first figure is the same as the Memory column in Task Manager.
+
+Most of the remaining memory belongs to your graphics driver, which loads into every app that draws with the GPU, so the total depends on your PC.
 
 Soloist runs as its own process. Its memory counts toward the total too.
 

@@ -64,6 +64,9 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub image: Option<String>,
+    /// (name, uri) of the artists named at the end of `subtitle`, so cards
+    /// can make each name a link.
+    pub links: Vec<(String, String)>,
 }
 
 /// Everything shown on Home besides the user's playlists.
@@ -95,8 +98,11 @@ pub struct Album {
     pub uri: String,
     pub name: String,
     pub artists: String,
+    pub artist_list: Vec<(String, String)>,
     pub image: Option<String>,
     pub year: String,
+    /// "album", "single" or "compilation".
+    pub album_type: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +246,7 @@ impl Playlist {
             title: self.name.clone(),
             subtitle: format!("By {}", self.owner),
             image: self.image.clone(),
+            links: Vec::new(),
         }
     }
 }
@@ -257,6 +264,7 @@ impl Album {
                 format!("{} · {}", self.year, self.artists)
             },
             image: self.image.clone(),
+            links: self.artist_list.clone(),
         }
     }
 }
@@ -270,6 +278,7 @@ impl Artist {
             title: self.name.clone(),
             subtitle: "Artist".into(),
             image: self.image.clone(),
+            links: Vec::new(),
         }
     }
 }
@@ -289,6 +298,7 @@ fn parse_show(v: &Value) -> Option<Item> {
         title: s(v, "name"),
         subtitle: "Podcast".into(),
         image: image(v, 64),
+        links: Vec::new(),
     })
 }
 
@@ -321,8 +331,10 @@ fn parse_album(v: &Value) -> Album {
         uri: s(v, "uri"),
         name: s(v, "name"),
         artists: artist_names(v),
+        artist_list: artist_list(v),
         image: image(v, 64),
         year: s(v, "release_date").chars().take(4).collect(),
+        album_type: s(v, "album_type"),
     }
 }
 
@@ -402,20 +414,26 @@ impl Api {
     }
 
     /// Follows `next` links, collecting `items`, up to `max` entries.
-    fn paged(&mut self, first: &str, max: usize) -> Result<Vec<Value>> {
+    /// Follows `next` links from `first`, reading at most `max` items, and
+    /// converts each page with `parse` as it arrives. Only one page of raw
+    /// JSON is held at a time, which keeps peak memory low for big playlists.
+    fn paged<T>(&mut self, first: &str, max: usize, mut parse: impl FnMut(&Value) -> Option<T>) -> Result<Vec<T>> {
         let mut out = Vec::new();
+        let mut seen = 0;
         let mut next = Some(first.to_owned());
         while let Some(url) = next.take() {
             let page = self.get(&url)?;
             if let Some(items) = page.get("items").and_then(Value::as_array) {
-                out.extend(items.iter().cloned());
+                let take = items.len().min(max - seen);
+                seen += take;
+                out.extend(items[..take].iter().filter_map(&mut parse));
             }
-            if out.len() >= max {
-                out.truncate(max);
+            if seen >= max {
                 break;
             }
             next = page.get("next").and_then(Value::as_str).map(str::to_owned);
         }
+        out.shrink_to_fit();
         Ok(out)
     }
 
@@ -426,16 +444,11 @@ impl Api {
     }
 
     pub fn my_playlists(&mut self) -> Result<Vec<Playlist>> {
-        Ok(self
-            .paged("/me/playlists?limit=50", 1000)?
-            .iter()
-            .filter_map(parse_playlist)
-            .collect())
+        self.paged("/me/playlists?limit=50", 1000, parse_playlist)
     }
 
     pub fn liked_songs(&mut self) -> Result<TrackList> {
-        let items = self.paged("/me/tracks?limit=50", MAX_LIST_TRACKS)?;
-        let tracks: Vec<Track> = items.iter().filter_map(parse_entry).collect();
+        let tracks = self.paged("/me/tracks?limit=50", MAX_LIST_TRACKS, parse_entry)?;
         Ok(TrackList {
             title: "Liked Songs".into(),
             subtitle: format!("{} songs", tracks.len()),
@@ -450,8 +463,8 @@ impl Api {
         let meta = self.get(&format!("/playlists/{id}"))?;
         let info = parse_playlist(&meta).unwrap_or_default();
         let mut note = None;
-        let tracks = match self.paged(&format!("/playlists/{id}/items?limit=50"), MAX_LIST_TRACKS) {
-            Ok(items) => items.iter().filter_map(parse_entry).collect(),
+        let tracks = match self.paged(&format!("/playlists/{id}/items?limit=50"), MAX_LIST_TRACKS, parse_entry) {
+            Ok(tracks) => tracks,
             Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
             Err(_) => {
                 note = Some(
@@ -476,16 +489,15 @@ impl Api {
     pub fn album(&mut self, id: &str) -> Result<TrackList> {
         let v = self.get(&format!("/albums/{id}"))?;
         let album = parse_album(&v);
-        let mut items: Vec<Value> = v
+        let mut tracks: Vec<Track> = v
             .get("tracks")
             .and_then(|t| t.get("items"))
             .and_then(Value::as_array)
-            .cloned()
+            .map(|a| a.iter().filter_map(|t| parse_track(t, Some(&album))).collect())
             .unwrap_or_default();
         if let Some(next) = v.get("tracks").and_then(|t| t.get("next")).and_then(Value::as_str) {
-            items.extend(self.paged(next, MAX_LIST_TRACKS)?);
+            tracks.extend(self.paged(next, MAX_LIST_TRACKS, |t| parse_track(t, Some(&album)))?);
         }
-        let tracks: Vec<Track> = items.iter().filter_map(|t| parse_track(t, Some(&album))).collect();
         Ok(TrackList {
             subtitle: format!("{} · {} · {} songs", album.artists, album.year, tracks.len()),
             title: album.name,
@@ -497,14 +509,9 @@ impl Api {
     }
 
     pub fn artist_albums(&mut self, id: &str) -> Result<Vec<Album>> {
-        Ok(self
-            .paged(
-                &format!("/artists/{id}/albums?include_groups=album,single&limit=10"),
-                60,
-            )?
-            .iter()
-            .map(parse_album)
-            .collect())
+        self.paged(&format!("/artists/{id}/albums?include_groups=album,single&limit=10"), 60, |a| {
+            Some(parse_album(a))
+        })
     }
 
     pub fn search(&mut self, query: &str) -> Result<SearchResults> {
@@ -660,19 +667,17 @@ impl Api {
     pub fn show(&mut self, id: &str) -> Result<TrackList> {
         let meta = self.get(&format!("/shows/{id}"))?;
         let show = parse_show(&meta).unwrap_or_default();
-        let items = self.paged(&format!("/shows/{id}/episodes?limit=50"), 200)?;
-        let tracks: Vec<Track> = items
-            .iter()
-            .filter(|e| !e.is_null())
-            .filter_map(|e| {
-                let mut t = parse_track(e, None)?;
-                t.artists = show.title.clone();
-                t.album = show.title.clone();
-                t.added_at = s(e, "release_date");
-                t.image = t.image.or_else(|| show.image.clone());
-                Some(t)
-            })
-            .collect();
+        let tracks = self.paged(&format!("/shows/{id}/episodes?limit=50"), 200, |e| {
+            if e.is_null() {
+                return None;
+            }
+            let mut t = parse_track(e, None)?;
+            t.artists = show.title.clone();
+            t.album = show.title.clone();
+            t.added_at = s(e, "release_date");
+            t.image = t.image.or_else(|| show.image.clone());
+            Some(t)
+        })?;
         Ok(TrackList {
             title: show.title,
             subtitle: format!("Podcast · {} episodes", tracks.len()),
@@ -686,6 +691,53 @@ impl Api {
     /// An artist's name and image.
     pub fn artist(&mut self, id: &str) -> Result<Item> {
         Ok(parse_artist(&self.get(&format!("/artists/{id}"))?).item())
+    }
+
+    /// An artist's popular songs. Uses Spotify's top-tracks list when the app
+    /// is allowed it, otherwise the best search matches credited to them.
+    pub fn artist_top_tracks(&mut self, id: &str, name: &str) -> Vec<Track> {
+        let uri = format!("spotify:artist:{id}");
+        let from_top = self
+            .get(&format!("/artists/{id}/top-tracks?market=from_token"))
+            .map(|v| {
+                v.get("tracks")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|t| parse_track(t, None)).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            });
+        match from_top {
+            Ok(t) if !t.is_empty() => return t,
+            Ok(_) => {}
+            Err(e) => log(&format!("top-tracks unavailable, using search: {e}")),
+        }
+        let q = format!("artist:\"{name}\"");
+        self.get(&format!("/search?q={}&type=track&limit=10", urlencoding::encode(&q)))
+            .map(|v| {
+                v.get("tracks")
+                    .and_then(|x| x.get("items"))
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| parse_track(t, None))
+                            .filter(|t| t.artist_list.iter().any(|(_, u)| *u == uri))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Playlists that feature an artist (a playlist search for their name).
+    pub fn artist_playlists(&mut self, name: &str) -> Vec<Item> {
+        self.get(&format!("/search?q={}&type=playlist&limit=10", urlencoding::encode(name)))
+            .map(|v| {
+                v.get("playlists")
+                    .and_then(|x| x.get("items"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(parse_playlist).map(|p| p.item()).collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
     }
 
     /// Whether `uri` is in the user's library (Liked Songs for tracks).

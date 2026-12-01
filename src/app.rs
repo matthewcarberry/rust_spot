@@ -1,19 +1,28 @@
 //! Application state, background-event handling and actions.
 //! Drawing lives in `ui.rs`.
 
-use crate::api::{Album, Home, Item, Kind, Playlist, SearchResults, TrackList};
+use crate::api::{Home, Item, Kind, Playlist, SearchResults, TrackList};
 use crate::config::{self, Config, Pin};
 use crate::soloist::{self, PlayerState, Soloist};
 use crate::theme;
-use crate::worker::{self, ImageReq, ImageRes, Request, Response};
+use crate::worker::{self, ArtistPage, ImageReq, ImageRes, Request, Response};
 use eframe::egui::{self, Color32, TextureHandle};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-/// Cover-art texture budget. Thumbnails are small, so this holds hundreds.
-const TEXTURE_BUDGET_BYTES: usize = 40 * 1024 * 1024;
-const MAX_CACHED_LISTS: usize = 12;
+/// Cover-art texture budget. A 64 px thumbnail is 16 KB and a full-size
+/// 640 px cover 1.6 MB, so this still holds a few hundred thumbnails.
+const TEXTURE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+/// Cover art that hasn't been on screen for this long is dropped.
+const TEXTURE_IDLE: Duration = Duration::from_secs(90);
+const MAX_CACHED_LISTS: usize = 6;
+/// Hand unused pages back to Windows this long after start-up...
+const TRIM_AFTER_START: Duration = Duration::from_secs(15);
+/// ...this long after a burst of cover art finishes loading...
+const TRIM_AFTER_IMAGES: Duration = Duration::from_secs(4);
+/// ...but no more often than this (leaving the window always trims).
+const TRIM_MIN_GAP: Duration = Duration::from_secs(30);
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum View {
@@ -96,6 +105,7 @@ enum Slot {
 struct Tex {
     slot: Slot,
     last_used: u64,
+    used_at: Instant,
 }
 
 pub struct RustSpot {
@@ -116,7 +126,10 @@ pub struct RustSpot {
     pub lists: HashMap<String, TrackList>,
     list_order: Vec<String>,
     pub loading: HashSet<String>,
-    pub artists: HashMap<String, (Item, Vec<Album>)>,
+    pub artists: HashMap<String, ArtistPage>,
+    /// Artist name and picture by URI, for the Now Playing panel.
+    pub artist_info: HashMap<String, Item>,
+    checked_artist_for: String,
     pub selected_row: Option<(String, usize)>,
     /// Play this list as soon as it finishes loading (e.g. Liked Songs' play button).
     pending_play: Option<String>,
@@ -156,6 +169,13 @@ pub struct RustSpot {
     pub frame_no: u64,
 
     pub toast: Option<(String, Instant)>,
+
+    // Memory housekeeping (see mem.rs).
+    trim_at: Option<Instant>,
+    last_trim: Instant,
+    last_idle_sweep: Instant,
+    away: bool,
+    mem_readout: Option<(Instant, String)>,
     /// Debug-only fake data mode: no Web API calls.
     demo: bool,
 }
@@ -188,6 +208,8 @@ impl RustSpot {
             list_order: Vec::new(),
             loading: Default::default(),
             artists: HashMap::new(),
+            artist_info: HashMap::new(),
+            checked_artist_for: String::new(),
             selected_row: None,
             pending_play: None,
             query: String::new(),
@@ -215,9 +237,14 @@ impl RustSpot {
             avg_colors: HashMap::new(),
             frame_no: 0,
             toast: None,
+            trim_at: Some(Instant::now() + TRIM_AFTER_START),
+            last_trim: Instant::now().checked_sub(TRIM_MIN_GAP).unwrap_or_else(Instant::now),
+            last_idle_sweep: Instant::now(),
+            away: false,
+            mem_readout: None,
             demo: false,
         };
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "demo"))]
         if std::env::var_os("RUST_SPOT_DEMO").is_some() {
             app.demo = true;
             app.auth = Auth::SignedIn("Demo".into());
@@ -228,11 +255,21 @@ impl RustSpot {
                 app.lists.insert(format!("playlist:{}", p.id), crate::demo::list());
             }
             app.lists.insert("liked".into(), crate::demo::list());
+            if std::env::var_os("RUST_SPOT_DEMO_PLAYING").is_some() {
+                let (item, upcoming) = crate::demo::now_playing();
+                app.player.item = Some(item);
+                app.player.upcoming = upcoming;
+            }
+            let page = crate::demo::artist_page();
+            app.lists.insert("top:artist:a1".into(), TrackList { tracks: page.top.clone(), ..Default::default() });
+            app.artist_info.insert(page.artist.uri.clone(), page.artist.clone());
+            app.artists.insert("artist:a1".into(), page);
             if let Ok(v) = std::env::var("RUST_SPOT_DEMO_VIEW") {
                 app.view = match v.as_str() {
                     "playlist" => View::Playlist("p0".into()),
                     "search" => View::Search,
                     "settings" => View::Settings,
+                    "artist" => View::Artist { id: "a1".into(), name: "The Example Band".into() },
                     _ => View::Home,
                 };
             }
@@ -457,7 +494,7 @@ impl RustSpot {
                 uri: p.uri.clone(),
                 title: p.name.clone(),
                 subtitle: "Pinned · plays only".into(),
-                image: None,
+                ..Default::default()
             })
             .collect()
     }
@@ -522,6 +559,20 @@ impl RustSpot {
         }
     }
 
+    /// Jumps to the upcoming queue entry at `index` (0 = next song).
+    /// Soloist has no "skip to" command, so this skips forward one song at a
+    /// time; the songs in between are passed over, as in the Spotify app.
+    pub fn jump_in_queue(&mut self, index: usize) {
+        if let Some(s) = &self.soloist {
+            for _ in 0..=index {
+                s.command("skip_next");
+            }
+            // Show the new order right away instead of the stale list.
+            let n = (index + 1).min(self.player.upcoming.len());
+            self.player.upcoming.drain(..n);
+        }
+    }
+
     pub fn toggle_play(&mut self) {
         if let Some(s) = &self.soloist {
             s.command(if self.player.is_playing() { "pause" } else { "play" });
@@ -566,21 +617,21 @@ impl RustSpot {
                 }
                 Response::Tracks { key, list } => {
                     self.loading.remove(&key);
-                    self.list_order.retain(|k| k != &key);
-                    self.list_order.push(key.clone());
-                    self.lists.insert(key.clone(), list);
-                    while self.list_order.len() > MAX_CACHED_LISTS {
-                        let old = self.list_order.remove(0);
-                        self.lists.remove(&old);
-                    }
+                    self.cache_list(key.clone(), list);
                     if self.pending_play.as_deref() == Some(key.as_str()) {
                         self.pending_play = None;
                         self.play_list(&key);
                     }
                 }
-                Response::ArtistAlbums { key, artist, albums } => {
+                Response::Artist { key, page } => {
                     self.loading.remove(&key);
-                    self.artists.insert(key, (artist, albums));
+                    // Popular songs play like any other list.
+                    let list = TrackList { title: page.artist.title.clone(), tracks: page.top.clone(), ..Default::default() };
+                    self.cache_list(format!("top:{key}"), list);
+                    self.artists.insert(key, page);
+                }
+                Response::ArtistInfo(item) => {
+                    self.artist_info.insert(item.uri.clone(), item);
                 }
                 Response::Saved { uri, saved } => {
                     self.saved.insert(uri, saved);
@@ -650,6 +701,18 @@ impl RustSpot {
             }
         }
 
+        // Fetch the main artist's picture for "About the artist".
+        if let Some(uri) = self.player.item.as_ref().and_then(|i| i.artist_list.first()).map(|(_, u)| u.clone())
+            && uri != self.checked_artist_for
+            && uri.starts_with("spotify:artist:")
+            && self.signed_in()
+        {
+            self.checked_artist_for = uri.clone();
+            if !self.artist_info.contains_key(&uri) {
+                self.api(Request::ArtistInfo(uri.rsplit(':').next().unwrap_or_default().to_owned()));
+            }
+        }
+
         // Ask whether the current track is in Liked Songs (for the heart).
         if let Some(item) = &self.player.item
             && item.uri != self.checked_saved_for
@@ -675,7 +738,8 @@ impl RustSpot {
                 }
                 None => Slot::Failed,
             };
-            self.textures.insert(key, Tex { slot, last_used: self.frame_no });
+            self.textures.insert(key, Tex { slot, last_used: self.frame_no, used_at: Instant::now() });
+            self.schedule_trim(TRIM_AFTER_IMAGES);
         }
         self.evict_textures();
 
@@ -700,6 +764,24 @@ impl RustSpot {
     }
 
     fn evict_textures(&mut self) {
+        // Drop art that hasn't been drawn for a while, so memory goes back
+        // down after browsing instead of staying at the budget.
+        if self.last_idle_sweep.elapsed() > Duration::from_secs(10) {
+            self.last_idle_sweep = Instant::now();
+            let before = self.texture_bytes;
+            let mut freed = 0;
+            self.textures.retain(|_, t| {
+                let keep = t.used_at.elapsed() < TEXTURE_IDLE || matches!(t.slot, Slot::Loading);
+                if !keep && let Slot::Ready(_, bytes) = t.slot {
+                    freed += bytes;
+                }
+                keep
+            });
+            self.texture_bytes = before - freed;
+            if freed > 0 {
+                self.schedule_trim(TRIM_AFTER_IMAGES);
+            }
+        }
         if self.texture_bytes <= TEXTURE_BUDGET_BYTES {
             return;
         }
@@ -720,6 +802,67 @@ impl RustSpot {
         }
     }
 
+    /// Keeps a loaded track list, dropping the least recently loaded beyond the cap.
+    fn cache_list(&mut self, key: String, list: TrackList) {
+        self.list_order.retain(|k| k != &key);
+        self.list_order.push(key.clone());
+        self.lists.insert(key, list);
+        while self.list_order.len() > MAX_CACHED_LISTS {
+            let old = self.list_order.remove(0);
+            self.lists.remove(&old);
+        }
+    }
+
+    /// Asks for a working-set trim after `delay`, unless one is already due sooner.
+    fn schedule_trim(&mut self, delay: Duration) {
+        let at = Instant::now() + delay;
+        if self.trim_at.is_none_or(|t| t > at) {
+            self.trim_at = Some(at);
+        }
+    }
+
+    /// Trims when the window is left (minimised or unfocused) and when a
+    /// scheduled trim is due. Keeps a repaint pending so a due trim still
+    /// runs while the app is idle.
+    fn housekeeping(&mut self, ctx: &egui::Context) {
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused, i.viewport().minimized));
+        let away = minimized == Some(true) || focused == Some(false);
+        if away && !self.away {
+            self.trim_at = Some(Instant::now());
+        }
+        self.away = away;
+        if let Some(at) = self.trim_at {
+            let now = Instant::now();
+            let ready = at.max(self.last_trim + TRIM_MIN_GAP);
+            if now >= ready || (away && now >= at) {
+                crate::mem::trim();
+                self.trim_at = None;
+                self.last_trim = now;
+            } else {
+                ctx.request_repaint_after(ready - now);
+            }
+        }
+    }
+
+    /// "Memory in use" for Settings, refreshed every couple of seconds.
+    pub fn memory_readout(&mut self) -> String {
+        if let Some((at, text)) = &self.mem_readout
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return text.clone();
+        }
+        let text = match crate::mem::usage() {
+            Some(u) => format!(
+                "{:.1} MB ({:.1} MB including shared libraries)",
+                u.private as f64 / 1048576.0,
+                u.total as f64 / 1048576.0
+            ),
+            None => "Not available".to_owned(),
+        };
+        self.mem_readout = Some((Instant::now(), text.clone()));
+        text
+    }
+
     /// Returns the texture for `url` at roughly `px` physical pixels, requesting it if needed.
     pub fn texture(&mut self, url: Option<&str>, px: f32) -> Option<TextureHandle> {
         let url = url?;
@@ -734,6 +877,7 @@ impl RustSpot {
         match self.textures.get_mut(&key) {
             Some(t) => {
                 t.last_used = self.frame_no;
+                t.used_at = Instant::now();
                 match &t.slot {
                     Slot::Ready(h, _) => Some(h.clone()),
                     _ => None,
@@ -741,7 +885,7 @@ impl RustSpot {
             }
             None => {
                 let _ = self.img_tx.send(ImageReq { url: url.to_owned(), size });
-                self.textures.insert(key, Tex { slot: Slot::Loading, last_used: self.frame_no });
+                self.textures.insert(key, Tex { slot: Slot::Loading, last_used: self.frame_no, used_at: Instant::now() });
                 None
             }
         }
@@ -754,6 +898,7 @@ impl eframe::App for RustSpot {
         self.frame_no += 1;
         self.poll(&ctx);
         crate::ui::draw(self, ui);
+        self.housekeeping(&ctx);
         // Keep the progress bar moving while playing; otherwise stay idle (no CPU use).
         if self.player.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(250));
