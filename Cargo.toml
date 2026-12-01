@@ -1,0 +1,28 @@
+[package]
+name = "rust_spot"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight desktop music player for Spotify, built on Spotify Soloist"
+license = "MIT"
+repository = "https://github.com/matthewcarberry/rust_spot"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "x11", "wayland"] }
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = "0.28"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+urlencoding = "2"
+dirs = "6"
+open = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
