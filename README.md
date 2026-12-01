@@ -4,7 +4,7 @@ A lightweight desktop music player for Spotify, written in Rust.
 
 rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**.
 
-Version: **0.1.0**
+Version: **0.2.0**
 
 ## How it works
 
@@ -64,19 +64,30 @@ After this, Soloist remembers the session, so rust_spot works on its own from th
 
 ## Using it
 
+- **Home:** shortcuts to your recent playlists, plus Jump back in, On repeat, Recently played, Your top artists, your playlists, albums, followed artists and podcasts. Filter with All, Music or Podcasts.
+- **Your Library:** the sidebar. Filter it by Playlists, Albums, Artists or Podcasts. Click its title to collapse it to covers only.
+- **Pinning Spotify-made playlists:** click **+** in Your Library and paste a Discover Weekly or Daily Mix link (Share > Copy link). Spotify doesn't let apps read the songs in its own mixes, so pinned items play but can't be opened.
+- **Now Playing panel (right):** large artwork, Next in queue, and a **Start radio** button.
+- **Artist and album names** are clickable everywhere.
+
 - **Double-click** a song, or click its number, to play it. Playback continues through the rest of the playlist or album.
 - **Right-click** a song to add it to the queue, go to its album or copy its link.
-- **Space** plays and pauses.
-- **☰** in the player bar shows the queue.
-- **🖥** makes this computer the active Spotify device.
+- **Space** plays and pauses. **Ctrl+L** jumps to search.
+- Use the icons at the right of the player bar to show Now Playing, the queue or devices, and to change the volume.
+- **Settings > Appearance** changes the accent colour.
 
 ### Known limits (set by Spotify, not rust_spot)
 
 - Spotify's 2026 developer rules only show the song list of playlists you **own or collaborate on**. Other playlists, such as ones you follow, can still be played with the big Play button.
 - Search returns up to 10 results per category.
+- Spotify blocks third-party apps from its recommendations, radio playlists and "Made for you" mixes. **Start radio** plays the song by itself, and Spotify's **Autoplay** then continues with similar songs. Autoplay must be on in your Spotify settings.
+- After updating from 0.1.x you'll be asked to sign in again, because Home needs extra permissions (recently played, top items, followed artists).
 - Podcasts play if you start them from another Spotify app, but rust_spot doesn't browse podcasts yet.
 
 ## Building from source
+
+Debug builds have a demo mode with fake data, for checking the layout without a Spotify account: `RUST_SPOT_DEMO=1 cargo run`.
+
 
 ```powershell
 # Install Rust from https://rustup.rs, then:
@@ -96,7 +107,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 - The UI uses [egui](https://github.com/emilk/egui) with the OpenGL renderer instead of a web browser engine.
 - Long track lists are virtualised: only the visible rows are drawn.
-- Cover art is downscaled before it reaches the GPU, and at most a few hundred thumbnails are kept.
+- Cover art is downloaded at full size for sharpness, then downscaled to the size it's shown at before it reaches the GPU. Thumbnails are held in a fixed 40 MB budget.
 - Nothing redraws while music is paused. While playing, the window redraws only 4 times a second to move the progress bar.
 
 Soloist runs as its own process. Its memory counts toward the total too.

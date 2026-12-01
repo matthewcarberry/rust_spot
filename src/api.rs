@@ -20,7 +20,7 @@ pub fn http() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
-            .user_agent("rust_spot/0.1")
+            .user_agent(concat!("rust_spot/", env!("CARGO_PKG_VERSION")))
             .build()
             .into()
     })
@@ -31,10 +31,52 @@ pub struct Track {
     pub uri: String,
     pub name: String,
     pub artists: String,
+    /// (name, uri) per artist, for clickable artist links.
+    pub artist_list: Vec<(String, String)>,
     pub album: String,
     pub album_uri: Option<String>,
     pub duration_ms: u64,
     pub image: Option<String>,
+    /// When it was added to a playlist / Liked Songs (ISO 8601), if known.
+    pub added_at: String,
+}
+
+/// What a card or tile on Home represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Playlist,
+    Album,
+    Artist,
+    Show,
+    Track,
+    Liked,
+    /// A playlist the user pinned by link (may not be readable via the API).
+    Pin,
+}
+
+/// A generic card: playlist, album, artist, podcast, track...
+#[derive(Debug, Clone, Default)]
+pub struct Item {
+    pub kind: Kind,
+    pub id: String,
+    pub uri: String,
+    pub title: String,
+    pub subtitle: String,
+    pub image: Option<String>,
+}
+
+/// Everything shown on Home besides the user's playlists.
+#[derive(Debug, Clone, Default)]
+pub struct Home {
+    /// Playlists/albums/artists the user played recently ("Jump back in").
+    pub recent_contexts: Vec<Item>,
+    pub recent_tracks: Vec<Track>,
+    pub top_tracks: Vec<Track>,
+    pub top_artists: Vec<Item>,
+    pub albums: Vec<Item>,
+    pub followed: Vec<Item>,
+    pub shows: Vec<Item>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -113,22 +155,31 @@ fn s(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-/// Picks the smallest image that is at least `min` pixels wide, else the largest.
-fn image(v: &Value, min: u64) -> Option<String> {
+/// Picks the largest image (Spotify usually offers 640, 300 and 64 px).
+/// The image thread downsizes it to what's on screen, so art stays sharp.
+fn image(v: &Value, _min: u64) -> Option<String> {
     let imgs = v.get("images")?.as_array()?;
-    let mut best: Option<(u64, &str)> = None;
-    for img in imgs {
-        let url = img.get("url")?.as_str()?;
-        let w = img.get("width").and_then(Value::as_u64).unwrap_or(300);
-        best = match best {
-            None => Some((w, url)),
-            Some((bw, _)) if (w >= min && (bw < min || w < bw)) || (bw < min && w > bw) => {
-                Some((w, url))
-            }
-            b => b,
-        };
-    }
-    best.map(|(_, u)| u.to_owned())
+    imgs.iter()
+        .filter_map(|img| {
+            let url = img.get("url")?.as_str()?;
+            let w = img.get("width").and_then(Value::as_u64).unwrap_or(0);
+            Some((w, url))
+        })
+        .max_by_key(|(w, _)| *w)
+        .map(|(_, u)| u.to_owned())
+}
+
+/// (name, uri) of each artist.
+fn artist_list(v: &Value) -> Vec<(String, String)> {
+    v.get("artists")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|x| (s(x, "name"), s(x, "uri")))
+                .filter(|(n, _)| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn artist_names(v: &Value) -> String {
@@ -154,6 +205,7 @@ fn parse_track(v: &Value, album_override: Option<&Album>) -> Option<Track> {
         uri,
         name: s(v, "name"),
         artists: artist_names(v),
+        artist_list: artist_list(v),
         album: album_override
             .map(|a| a.name.clone())
             .or_else(|| album.map(|a| s(a, "name")))
@@ -167,6 +219,76 @@ fn parse_track(v: &Value, album_override: Option<&Album>) -> Option<Track> {
             .and_then(|a| a.image.clone())
             .or_else(|| album.and_then(|a| image(a, 64)))
             .or_else(|| image(v, 64)),
+        added_at: String::new(),
+    })
+}
+
+/// Parses a playlist/library entry: `{added_at, item|track: {...}}`.
+fn parse_entry(i: &Value) -> Option<Track> {
+    let t = i.get("item").or_else(|| i.get("track"))?;
+    let mut track = parse_track(t, None)?;
+    track.added_at = s(i, "added_at");
+    Some(track)
+}
+
+impl Playlist {
+    pub fn item(&self) -> Item {
+        Item {
+            kind: Kind::Playlist,
+            id: self.id.clone(),
+            uri: self.uri.clone(),
+            title: self.name.clone(),
+            subtitle: format!("By {}", self.owner),
+            image: self.image.clone(),
+        }
+    }
+}
+
+impl Album {
+    pub fn item(&self) -> Item {
+        Item {
+            kind: Kind::Album,
+            id: self.id.clone(),
+            uri: self.uri.clone(),
+            title: self.name.clone(),
+            subtitle: if self.year.is_empty() {
+                self.artists.clone()
+            } else {
+                format!("{} · {}", self.year, self.artists)
+            },
+            image: self.image.clone(),
+        }
+    }
+}
+
+impl Artist {
+    pub fn item(&self) -> Item {
+        Item {
+            kind: Kind::Artist,
+            id: self.id.clone(),
+            uri: self.uri.clone(),
+            title: self.name.clone(),
+            subtitle: "Artist".into(),
+            image: self.image.clone(),
+        }
+    }
+}
+
+fn id_of(uri: &str) -> String {
+    uri.rsplit(':').next().unwrap_or_default().to_owned()
+}
+
+fn parse_show(v: &Value) -> Option<Item> {
+    if v.is_null() {
+        return None;
+    }
+    Some(Item {
+        kind: Kind::Show,
+        id: s(v, "id"),
+        uri: s(v, "uri"),
+        title: s(v, "name"),
+        subtitle: "Podcast".into(),
+        image: image(v, 64),
     })
 }
 
@@ -236,6 +358,7 @@ impl Api {
                 ("GET", _) => http().get(url).header("Authorization", &auth).call(),
                 ("PUT", Some(b)) => http().put(url).header("Authorization", &auth).send_json(b),
                 ("PUT", None) => http().put(url).header("Authorization", &auth).send_empty(),
+                ("DELETE", _) => http().delete(url).header("Authorization", &auth).call(),
                 _ => unreachable!("unsupported method"),
             };
             match res {
@@ -312,11 +435,7 @@ impl Api {
 
     pub fn liked_songs(&mut self) -> Result<TrackList> {
         let items = self.paged("/me/tracks?limit=50", MAX_LIST_TRACKS)?;
-        let tracks: Vec<Track> = items
-            .iter()
-            .filter_map(|i| i.get("track").or_else(|| i.get("item")))
-            .filter_map(|t| parse_track(t, None))
-            .collect();
+        let tracks: Vec<Track> = items.iter().filter_map(parse_entry).collect();
         Ok(TrackList {
             title: "Liked Songs".into(),
             subtitle: format!("{} songs", tracks.len()),
@@ -332,11 +451,7 @@ impl Api {
         let info = parse_playlist(&meta).unwrap_or_default();
         let mut note = None;
         let tracks = match self.paged(&format!("/playlists/{id}/items?limit=50"), MAX_LIST_TRACKS) {
-            Ok(items) => items
-                .iter()
-                .filter_map(|i| i.get("item").or_else(|| i.get("track")))
-                .filter_map(|t| parse_track(t, None))
-                .collect(),
+            Ok(items) => items.iter().filter_map(parse_entry).collect(),
             Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
             Err(_) => {
                 note = Some(
@@ -410,6 +525,181 @@ impl Api {
             artists: items("artists").iter().filter(|a| !a.is_null()).map(parse_artist).collect(),
             playlists: items("playlists").iter().filter_map(parse_playlist).collect(),
         })
+    }
+
+    /// Gathers everything for Home. Each section is best-effort: if Spotify
+    /// refuses one (e.g. a restricted endpoint), that section is just empty.
+    pub fn home(&mut self, my_playlists: &[Playlist]) -> Result<Home> {
+        let mut home = Home::default();
+        let mut first_err: Option<ApiError> = None;
+        let mut note = |e: ApiError| {
+            log(&format!("home section failed: {e}"));
+            if matches!(e, ApiError::Unauthorized) {
+                first_err = Some(e);
+            }
+        };
+
+        match self.get("/me/player/recently-played?limit=50") {
+            Ok(v) => {
+                let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut seen_tracks = std::collections::HashSet::new();
+                let mut seen_ctx = std::collections::HashSet::new();
+                for it in &items {
+                    let Some(t) = it.get("track") else { continue };
+                    if let Some(track) = parse_track(t, None)
+                        && seen_tracks.insert(track.uri.clone())
+                        && home.recent_tracks.len() < 20
+                    {
+                        home.recent_tracks.push(track);
+                    }
+                    let Some(ctx) = it.get("context").filter(|c| !c.is_null()) else { continue };
+                    let uri = s(ctx, "uri");
+                    if uri.is_empty() || !seen_ctx.insert(uri.clone()) || home.recent_contexts.len() >= 12 {
+                        continue;
+                    }
+                    let kind = s(ctx, "type");
+                    let item = match kind.as_str() {
+                        "album" => t.get("album").map(|a| parse_album(a).item()),
+                        "playlist" => my_playlists
+                            .iter()
+                            .find(|p| p.uri == uri)
+                            .map(Playlist::item)
+                            .or_else(|| {
+                                self.get(&format!("/playlists/{}", id_of(&uri)))
+                                    .ok()
+                                    .and_then(|m| parse_playlist(&m))
+                                    .map(|p| p.item())
+                            }),
+                        "artist" => self
+                            .get(&format!("/artists/{}", id_of(&uri)))
+                            .ok()
+                            .map(|a| parse_artist(&a).item()),
+                        "collection" => Some(Item {
+                            kind: Kind::Liked,
+                            uri,
+                            title: "Liked Songs".into(),
+                            subtitle: "Playlist".into(),
+                            ..Default::default()
+                        }),
+                        "show" => self
+                            .get(&format!("/shows/{}", id_of(&uri)))
+                            .ok()
+                            .and_then(|v| parse_show(&v)),
+                        _ => None,
+                    };
+                    if let Some(i) = item {
+                        home.recent_contexts.push(i);
+                    }
+                }
+            }
+            Err(e) => note(e),
+        }
+        match self.get("/me/top/tracks?time_range=short_term&limit=20") {
+            Ok(v) => {
+                home.top_tracks = v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|t| parse_track(t, None)).collect())
+                    .unwrap_or_default()
+            }
+            Err(e) => note(e),
+        }
+        match self.get("/me/top/artists?time_range=medium_term&limit=20") {
+            Ok(v) => {
+                home.top_artists = v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter(|x| !x.is_null()).map(|x| parse_artist(x).item()).collect())
+                    .unwrap_or_default()
+            }
+            Err(e) => note(e),
+        }
+        match self.get("/me/albums?limit=50") {
+            Ok(v) => {
+                home.albums = v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.get("album"))
+                            .map(|x| parse_album(x).item())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            Err(e) => note(e),
+        }
+        match self.get("/me/following?type=artist&limit=50") {
+            Ok(v) => {
+                home.followed = v
+                    .get("artists")
+                    .and_then(|a| a.get("items"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter(|x| !x.is_null()).map(|x| parse_artist(x).item()).collect())
+                    .unwrap_or_default()
+            }
+            Err(e) => note(e),
+        }
+        match self.get("/me/shows?limit=50") {
+            Ok(v) => {
+                home.shows = v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| x.get("show")).filter_map(parse_show).collect())
+                    .unwrap_or_default()
+            }
+            Err(e) => note(e),
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(home),
+        }
+    }
+
+    /// A podcast's episodes as a track list (newest first).
+    pub fn show(&mut self, id: &str) -> Result<TrackList> {
+        let meta = self.get(&format!("/shows/{id}"))?;
+        let show = parse_show(&meta).unwrap_or_default();
+        let items = self.paged(&format!("/shows/{id}/episodes?limit=50"), 200)?;
+        let tracks: Vec<Track> = items
+            .iter()
+            .filter(|e| !e.is_null())
+            .filter_map(|e| {
+                let mut t = parse_track(e, None)?;
+                t.artists = show.title.clone();
+                t.album = show.title.clone();
+                t.added_at = s(e, "release_date");
+                t.image = t.image.or_else(|| show.image.clone());
+                Some(t)
+            })
+            .collect();
+        Ok(TrackList {
+            title: show.title,
+            subtitle: format!("Podcast · {} episodes", tracks.len()),
+            image: image(&meta, 200),
+            context_uri: Some(show.uri),
+            tracks,
+            note: None,
+        })
+    }
+
+    /// An artist's name and image.
+    pub fn artist(&mut self, id: &str) -> Result<Item> {
+        Ok(parse_artist(&self.get(&format!("/artists/{id}"))?).item())
+    }
+
+    /// Whether `uri` is in the user's library (Liked Songs for tracks).
+    pub fn is_saved(&mut self, uri: &str) -> Result<bool> {
+        let v = self.get(&format!("/me/library/contains?uris={}", urlencoding::encode(uri)))?;
+        Ok(v.as_array()
+            .and_then(|a| a.first())
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    pub fn set_saved(&mut self, uri: &str, saved: bool) -> Result<()> {
+        let url = format!("{API}/me/library?uris={}", urlencoding::encode(uri));
+        self.request(if saved { "PUT" } else { "DELETE" }, &url, None).map(|_| ())
     }
 
     /// Finds the Spotify Connect device id of our Soloist instance by name.

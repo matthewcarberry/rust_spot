@@ -27,6 +27,44 @@ pub struct Config {
     pub launch_soloist: bool,
     /// Start volume, 0..=100.
     pub volume: u8,
+    /// Accent colour preset name (see `theme::ACCENTS`).
+    pub accent: String,
+    /// Playlists pinned by link (e.g. Spotify-made mixes the API can't list).
+    pub pins: Vec<Pin>,
+    /// Library sidebar collapsed to covers only.
+    pub library_collapsed: bool,
+    /// Show the Now Playing panel on the right.
+    pub show_now_playing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Pin {
+    pub uri: String,
+    pub name: String,
+}
+
+/// Turns an open.spotify.com link (or a spotify: URI) into a `spotify:type:id` URI.
+pub fn parse_spotify_link(link: &str) -> Option<String> {
+    let link = link.trim();
+    if let Some(rest) = link.strip_prefix("spotify:") {
+        let mut it = rest.split(':');
+        let (kind, id) = (it.next()?, it.next()?);
+        return valid(kind, id);
+    }
+    let path = link.split("open.spotify.com/").nth(1)?;
+    let path = path.split(['?', '#']).next()?;
+    let mut segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Links can carry a locale prefix like "intl-de".
+    if segs.first().is_some_and(|s| s.starts_with("intl-")) {
+        segs.remove(0);
+    }
+    valid(segs.first()?, segs.get(1)?)
+}
+
+fn valid(kind: &str, id: &str) -> Option<String> {
+    let ok_kind = matches!(kind, "playlist" | "album" | "artist" | "show" | "track" | "episode");
+    let ok_id = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric());
+    (ok_kind && ok_id).then(|| format!("spotify:{kind}:{id}"))
 }
 
 impl Default for Config {
@@ -38,6 +76,10 @@ impl Default for Config {
             device_name: "rust_spot".into(),
             launch_soloist: true,
             volume: 60,
+            accent: "Blue".into(),
+            pins: Vec::new(),
+            library_collapsed: false,
+            show_now_playing: true,
         }
     }
 }
@@ -101,5 +143,25 @@ pub fn soloist_data_dir() -> PathBuf {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("soloist")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_spotify_link as p;
+
+    #[test]
+    fn links() {
+        assert_eq!(
+            p("https://open.spotify.com/playlist/37i9dQZEVXcJZyENOWUFo7?si=abc").as_deref(),
+            Some("spotify:playlist:37i9dQZEVXcJZyENOWUFo7")
+        );
+        assert_eq!(
+            p("https://open.spotify.com/intl-de/album/abc123").as_deref(),
+            Some("spotify:album:abc123")
+        );
+        assert_eq!(p("spotify:artist:xyz").as_deref(), Some("spotify:artist:xyz"));
+        assert_eq!(p("https://example.com/x"), None);
+        assert_eq!(p("https://open.spotify.com/user/bob"), None);
     }
 }
