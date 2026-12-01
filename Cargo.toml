@@ -20,6 +20,10 @@ dirs = "6"
 open = "5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
+[features]
+# Fake data (RUST_SPOT_DEMO=1) in release builds, used by the CI memory test.
+demo = []
+
 [profile.release]
 opt-level = 3
 lto = "thin"

@@ -5,7 +5,7 @@ mod api;
 mod app;
 mod auth;
 mod config;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "demo"))]
 mod demo;
 mod soloist;
 mod theme;

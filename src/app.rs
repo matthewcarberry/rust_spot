@@ -217,7 +217,7 @@ impl RustSpot {
             toast: None,
             demo: false,
         };
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "demo"))]
         if std::env::var_os("RUST_SPOT_DEMO").is_some() {
             app.demo = true;
             app.auth = Auth::SignedIn("Demo".into());

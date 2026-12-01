@@ -35,6 +35,17 @@ jobs:
         with:
           name: rust_spot-windows-x86_64
           path: target/release/rust_spot.exe
+      # Same app with fake library data, used only to measure RAM with cover art.
+      - name: Build demo exe for the memory test
+        shell: bash
+        run: |
+          cargo build --release --features demo
+          mkdir demo && cp target/release/rust_spot.exe demo/rust_spot_demo.exe
+      - name: Upload demo exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust_spot-demo
+          path: demo/rust_spot_demo.exe
 
   # Launches the built exe against a simulated Soloist (tools/fake_soloist.py),
   # then records RAM use and a screenshot. Hosted runners have no GPU, so this
@@ -55,6 +66,10 @@ jobs:
         with:
           name: rust_spot-windows-x86_64
           path: app
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust_spot-demo
+          path: app
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -63,7 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pip install websockets
+          pip install websockets pillow
           gh release download -R pal1000/mesa-dist-win --pattern "*release-msvc.7z" -O mesa.7z
           7z x mesa.7z -omesa > /dev/null
           cp mesa/x64/*.dll app/
@@ -79,29 +94,59 @@ jobs:
           } | ConvertTo-Json
           Set-Content -Path (Join-Path $cfgDir "config.json") -Value $cfg
           $env:GALLIUM_DRIVER = "llvmpipe"
+
+          # "Private working set" is the Memory column in Task Manager.
+          function Measure($proc, $label) {
+            $proc.Refresh()
+            $pws = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($proc.Id)").WorkingSetPrivate
+            "{0,-34} private working set {1,6:N1} MB | working set {2,6:N1} MB | private bytes {3,6:N1} MB" -f `
+              $label, ($pws / 1MB), ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
+          }
+
+          # 1. The real app against the fake Soloist (not signed in, so no art).
           $p = Start-Process -FilePath app\rust_spot.exe -PassThru
-          Start-Sleep -Seconds 25
-          $p.Refresh()
+          Start-Sleep -Seconds 10
           if ($p.HasExited) { Write-Error "rust_spot exited early with code $($p.ExitCode)"; exit 1 }
+          $report = @(Measure $p "app, no art, 10 s (before trim)")
+          Start-Sleep -Seconds 15
+          $report += Measure $p "app, no art, 25 s (after trim)"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("screenshot.png")
-          $p.Refresh()
-          $report = @(
-            "rust_spot working set:  {0:N1} MB" -f ($p.WorkingSet64 / 1MB)
-            "rust_spot private:      {0:N1} MB" -f ($p.PrivateMemorySize64 / 1MB)
-            "rust_spot peak working: {0:N1} MB" -f ($p.PeakWorkingSet64 / 1MB)
-          )
+          Stop-Process -Id $p.Id -Force
+
+          # 2. Demo data with ten 640 px covers served locally (each item gets its own URL).
+          python tools\make_test_art.py art
+          $srv = Start-Process -FilePath python -ArgumentList "-m","http.server","8765","--bind","127.0.0.1","--directory","art" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          $env:RUST_SPOT_DEMO = "1"
+          $env:RUST_SPOT_DEMO_ART = "http://127.0.0.1:8765"
+          foreach ($view in "home", "playlist") {
+            $env:RUST_SPOT_DEMO_VIEW = $view
+            $p = Start-Process -FilePath app\rust_spot_demo.exe -PassThru
+            Start-Sleep -Seconds 10
+            $report += Measure $p "demo $view with art, 10 s"
+            Start-Sleep -Seconds 15
+            $report += Measure $p "demo $view with art, 25 s"
+            if ($view -eq "home") {
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $bmp.Save("screenshot-art.png")
+            }
+            Stop-Process -Id $p.Id -Force
+          }
+          Stop-Process -Id $srv.Id -Force
+
           $report | Tee-Object -FilePath memory.txt
           Get-Content (Join-Path $env:LOCALAPPDATA "soloist\data\commands.log") -ErrorAction SilentlyContinue | Tee-Object -Append -FilePath memory.txt
-          "## RAM (software OpenGL)`n" + ($report -join "`n") >> $env:GITHUB_STEP_SUMMARY
-          Stop-Process -Id $p.Id -Force
+          "## RAM (software OpenGL, so higher than on a real GPU)`n``````n" + ($report -join "`n") + "`n``````" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-test
           path: |
             screenshot.png
+            screenshot-art.png
             memory.txt

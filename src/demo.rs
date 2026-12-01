@@ -1,7 +1,17 @@
 //! Fake data for checking the layout without a Spotify account.
-//! Debug builds only: run with `RUST_SPOT_DEMO=1`.
+//! Debug builds (or the `demo` feature): run with `RUST_SPOT_DEMO=1`.
+//! Set `RUST_SPOT_DEMO_ART=http://host/dir` to load cover art from
+//! `{dir}/0.jpg` .. `{dir}/9.jpg`, so memory can be measured with art.
 
 use crate::api::{Album, Home, Item, Kind, Playlist, Track, TrackList};
+
+/// A distinct URL per item (the query string makes each one a separate cache
+/// entry, like real covers) over ten image files.
+fn art(kind: &str, i: usize) -> Option<String> {
+    std::env::var("RUST_SPOT_DEMO_ART")
+        .ok()
+        .map(|d| format!("{}/{}.jpg?{kind}{i}", d.trim_end_matches('/'), i % 10))
+}
 
 fn track(i: usize) -> Track {
     Track {
@@ -15,7 +25,7 @@ fn track(i: usize) -> Track {
         album: format!("Example Album {}", i % 4),
         album_uri: Some(format!("spotify:album:al{}", i % 4)),
         duration_ms: 150_000 + i as u64 * 7_000,
-        image: None,
+        image: art("t", i % 12),
         added_at: "2025-03-07T12:00:00Z".into(),
     }
 }
@@ -28,7 +38,7 @@ pub fn playlists() -> Vec<Playlist> {
             name: ["Evening Mix", "Road Trip", "Focus", "Summer 2025", "Chill", "Workout", "Throwbacks"][i % 7].to_owned()
                 + if i >= 7 { " II" } else { "" },
             owner: "matt".into(),
-            image: None,
+            image: art("p", i),
             total: Some(30),
         })
         .collect()
@@ -41,11 +51,11 @@ pub fn home() -> Home {
         uri: format!("spotify:artist:a{i}"),
         title: format!("Artist {i}"),
         subtitle: "Artist".into(),
-        image: None,
+        image: art("a", i),
     };
     let album = |i: usize| {
         Album { id: format!("al{i}"), uri: format!("spotify:album:al{i}"), name: format!("Example Album {i}"),
-            artists: "The Example Band".into(), image: None, year: "2024".into() }
+            artists: "The Example Band".into(), image: art("al", i), year: "2024".into() }
         .item()
     };
     Home {
@@ -57,7 +67,7 @@ pub fn home() -> Home {
         followed: (10..16).map(artist).collect(),
         shows: (0..4)
             .map(|i| Item { kind: Kind::Show, id: format!("s{i}"), uri: format!("spotify:show:s{i}"),
-                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: None })
+                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: art("s", i) })
             .collect(),
     }
 }
@@ -66,7 +76,7 @@ pub fn list() -> TrackList {
     TrackList {
         title: "Evening Mix".into(),
         subtitle: "matt · 40 songs".into(),
-        image: None,
+        image: art("p", 0),
         context_uri: Some("spotify:playlist:p0".into()),
         tracks: (0..40).map(track).collect(),
         note: None,
