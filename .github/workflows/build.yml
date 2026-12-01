@@ -96,7 +96,7 @@ jobs:
           $env:GALLIUM_DRIVER = "llvmpipe"
 
           # "Private working set" is the Memory column in Task Manager.
-          function Measure($proc, $label) {
+          function Get-Mem($proc, $label) {
             $proc.Refresh()
             $pws = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($proc.Id)").WorkingSetPrivate
             "{0,-34} private working set {1,6:N1} MB | working set {2,6:N1} MB | private bytes {3,6:N1} MB" -f `
@@ -107,9 +107,9 @@ jobs:
           $p = Start-Process -FilePath app\rust_spot.exe -PassThru
           Start-Sleep -Seconds 10
           if ($p.HasExited) { Write-Error "rust_spot exited early with code $($p.ExitCode)"; exit 1 }
-          $report = @(Measure $p "app, no art, 10 s (before trim)")
+          $report = @(Get-Mem $p "app, no art, 10 s (before trim)")
           Start-Sleep -Seconds 15
-          $report += Measure $p "app, no art, 25 s (after trim)"
+          $report += Get-Mem $p "app, no art, 25 s (after trim)"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -127,9 +127,9 @@ jobs:
             $env:RUST_SPOT_DEMO_VIEW = $view
             $p = Start-Process -FilePath app\rust_spot_demo.exe -PassThru
             Start-Sleep -Seconds 10
-            $report += Measure $p "demo $view with art, 10 s"
+            $report += Get-Mem $p "demo $view with art, 10 s"
             Start-Sleep -Seconds 15
-            $report += Measure $p "demo $view with art, 25 s"
+            $report += Get-Mem $p "demo $view with art, 25 s"
             if ($view -eq "home") {
               $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
               [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
