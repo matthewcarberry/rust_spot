@@ -1,6 +1,6 @@
 [package]
 name = "rust_spot"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A lightweight desktop music player for Spotify, built on Spotify Soloist"
 license = "MIT"

@@ -663,7 +663,9 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
                 });
             });
             ui.add_space(6.0);
-            queue_row(app, ui, &next, false);
+            if queue_row(app, ui, &next, false) {
+                app.jump_in_queue(0);
+            }
         });
     }
     if !item.parent_name.is_empty() {
@@ -684,7 +686,9 @@ fn queue(app: &mut RustSpot, ui: &mut Ui) {
     ui.label(RichText::new("Now playing").family(theme::bold()).size(15.0));
     ui.add_space(4.0);
     match app.player.item.clone() {
-        Some(item) => queue_row(app, ui, &item, true),
+        Some(item) => {
+            queue_row(app, ui, &item, true);
+        }
         None => {
             ui.label(RichText::new("Nothing playing").color(SUBTEXT));
         }
@@ -701,13 +705,18 @@ fn queue(app: &mut RustSpot, ui: &mut Ui) {
     if upcoming.is_empty() {
         ui.label(RichText::new("The queue is empty").color(SUBTEXT));
     }
-    for item in &upcoming {
-        queue_row(app, ui, item, false);
+    for (i, item) in upcoming.iter().enumerate() {
+        if queue_row(app, ui, item, false) {
+            app.jump_in_queue(i);
+        }
     }
 }
 
-fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
+/// Paints one queue row. Returns true when an upcoming row was clicked.
+fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool) -> bool {
+    let sense = if current { Sense::hover() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), sense);
+    let resp = if current { resp } else { resp.on_hover_text("Play this song now").on_hover_cursor(egui::CursorIcon::PointingHand) };
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6, HOVER);
     }
@@ -719,6 +728,7 @@ fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: boo
     theme::text(p, Pos2::new(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &item.name, theme::font(14.5),
         if current { accent() } else { TEXT }, w);
     theme::text(p, Pos2::new(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &item.artists, theme::font(13.0), SUBTEXT, w);
+    !current && resp.clicked()
 }
 
 fn heart(app: &mut RustSpot, ui: &mut Ui, uri: &str, size: f32) {
@@ -1887,6 +1897,9 @@ fn settings_view(app: &mut RustSpot, ui: &mut Ui) {
                 }
             ));
             ui.label(format!("Settings folder: {}", config::app_dir().display()));
+            ui.label(format!("Memory in use: {}", app.memory_readout()))
+                .on_hover_text("The first figure matches the Memory column in Task Manager");
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             ui.label(RichText::new(format!("rust_spot {}", env!("CARGO_PKG_VERSION"))).color(SUBTEXT));
         });
     });
