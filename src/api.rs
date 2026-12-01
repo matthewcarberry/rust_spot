@@ -64,6 +64,9 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub image: Option<String>,
+    /// (name, uri) of the artists named at the end of `subtitle`, so cards
+    /// can make each name a link.
+    pub links: Vec<(String, String)>,
 }
 
 /// Everything shown on Home besides the user's playlists.
@@ -95,8 +98,11 @@ pub struct Album {
     pub uri: String,
     pub name: String,
     pub artists: String,
+    pub artist_list: Vec<(String, String)>,
     pub image: Option<String>,
     pub year: String,
+    /// "album", "single" or "compilation".
+    pub album_type: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +246,7 @@ impl Playlist {
             title: self.name.clone(),
             subtitle: format!("By {}", self.owner),
             image: self.image.clone(),
+            links: Vec::new(),
         }
     }
 }
@@ -257,6 +264,7 @@ impl Album {
                 format!("{} · {}", self.year, self.artists)
             },
             image: self.image.clone(),
+            links: self.artist_list.clone(),
         }
     }
 }
@@ -270,6 +278,7 @@ impl Artist {
             title: self.name.clone(),
             subtitle: "Artist".into(),
             image: self.image.clone(),
+            links: Vec::new(),
         }
     }
 }
@@ -289,6 +298,7 @@ fn parse_show(v: &Value) -> Option<Item> {
         title: s(v, "name"),
         subtitle: "Podcast".into(),
         image: image(v, 64),
+        links: Vec::new(),
     })
 }
 
@@ -321,8 +331,10 @@ fn parse_album(v: &Value) -> Album {
         uri: s(v, "uri"),
         name: s(v, "name"),
         artists: artist_names(v),
+        artist_list: artist_list(v),
         image: image(v, 64),
         year: s(v, "release_date").chars().take(4).collect(),
+        album_type: s(v, "album_type"),
     }
 }
 
@@ -679,6 +691,53 @@ impl Api {
     /// An artist's name and image.
     pub fn artist(&mut self, id: &str) -> Result<Item> {
         Ok(parse_artist(&self.get(&format!("/artists/{id}"))?).item())
+    }
+
+    /// An artist's popular songs. Uses Spotify's top-tracks list when the app
+    /// is allowed it, otherwise the best search matches credited to them.
+    pub fn artist_top_tracks(&mut self, id: &str, name: &str) -> Vec<Track> {
+        let uri = format!("spotify:artist:{id}");
+        let from_top = self
+            .get(&format!("/artists/{id}/top-tracks?market=from_token"))
+            .map(|v| {
+                v.get("tracks")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|t| parse_track(t, None)).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            });
+        match from_top {
+            Ok(t) if !t.is_empty() => return t,
+            Ok(_) => {}
+            Err(e) => log(&format!("top-tracks unavailable, using search: {e}")),
+        }
+        let q = format!("artist:\"{name}\"");
+        self.get(&format!("/search?q={}&type=track&limit=10", urlencoding::encode(&q)))
+            .map(|v| {
+                v.get("tracks")
+                    .and_then(|x| x.get("items"))
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| parse_track(t, None))
+                            .filter(|t| t.artist_list.iter().any(|(_, u)| *u == uri))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Playlists that feature an artist (a playlist search for their name).
+    pub fn artist_playlists(&mut self, name: &str) -> Vec<Item> {
+        self.get(&format!("/search?q={}&type=playlist&limit=10", urlencoding::encode(name)))
+            .map(|v| {
+                v.get("playlists")
+                    .and_then(|x| x.get("items"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(parse_playlist).map(|p| p.item()).collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
     }
 
     /// Whether `uri` is in the user's library (Liked Songs for tracks).

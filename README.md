@@ -69,6 +69,8 @@ After this, Soloist remembers the session, so rust_spot works on its own from th
 - **Pinning Spotify-made playlists:** click **+** in Your Library and paste a Discover Weekly or Daily Mix link (Share > Copy link). Spotify doesn't let apps read the songs in its own mixes, so pinned items play but can't be opened.
 - **Now Playing panel (right):** large artwork, Next in queue, and a **Start radio** button.
 - **Queue:** click any upcoming song to jump straight to it.
+- **Artist pages:** Popular songs, the discography with Popular releases / Albums / Singles and EPs filters, and playlists featuring the artist. Artist names on song and album cards are links.
+- **About the artist** card at the bottom of the Now Playing panel.
 - **Artist and album names** are clickable everywhere.
 
 - **Double-click** a song, or click its number, to play it. Playback continues through the rest of the playlist or album.

@@ -1,7 +1,7 @@
 //! Background threads: one for Spotify Web API calls, a small pool for cover art.
 //! The UI thread never blocks on the network.
 
-use crate::api::{self, Album, Api, ApiError, Home, Item, Playlist, SearchResults, TrackList};
+use crate::api::{self, Album, Api, ApiError, Home, Item, Playlist, SearchResults, Track, TrackList};
 use crate::auth::{self, Token};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,8 @@ pub enum Request {
     LoadAlbum(String),
     LoadLiked,
     LoadArtist { id: String, name: String },
+    /// Name and picture of an artist, for the Now Playing panel.
+    ArtistInfo(String),
     LoadShow(String),
     /// Home sections; needs the user's playlists to name recent playlist contexts.
     LoadHome(Vec<Playlist>),
@@ -28,12 +30,22 @@ pub enum Request {
     PlayUris { device: String, uris: Vec<String>, offset: usize },
 }
 
+/// Everything on an artist's page.
+#[derive(Clone)]
+pub struct ArtistPage {
+    pub artist: Item,
+    pub albums: Vec<Album>,
+    pub top: Vec<Track>,
+    pub playlists: Vec<Item>,
+}
+
 pub enum Response {
     NeedSignIn,
     SignedIn(String),
     Playlists(Vec<Playlist>),
     Tracks { key: String, list: TrackList },
-    ArtistAlbums { key: String, artist: Item, albums: Vec<Album> },
+    Artist { key: String, page: ArtistPage },
+    ArtistInfo(Item),
     Home(Home),
     Saved { uri: String, saved: bool },
     Search { query: String, results: SearchResults },
@@ -129,10 +141,19 @@ fn handle(api: &mut Option<Api>, req: Request) -> Option<Response> {
                         title: name,
                         ..Default::default()
                     });
-                    a.artist_albums(&id)
-                        .map(|albums| Response::ArtistAlbums { key: format!("artist:{id}"), artist, albums })
-                        .unwrap_or_else(err)
+                    match a.artist_albums(&id) {
+                        Ok(albums) => {
+                            let top = a.artist_top_tracks(&id, &artist.title);
+                            let playlists = a.artist_playlists(&artist.title);
+                            Response::Artist { key: format!("artist:{id}"), page: ArtistPage { artist, albums, top, playlists } }
+                        }
+                        Err(e) => err(e),
+                    }
                 }
+                Request::ArtistInfo(id) => match a.artist(&id) {
+                    Ok(item) => Response::ArtistInfo(item),
+                    Err(_) => return None,
+                },
                 Request::LoadShow(id) => a
                     .show(&id)
                     .map(|list| Response::Tracks { key: format!("show:{id}"), list })

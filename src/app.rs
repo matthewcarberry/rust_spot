@@ -1,11 +1,11 @@
 //! Application state, background-event handling and actions.
 //! Drawing lives in `ui.rs`.
 
-use crate::api::{Album, Home, Item, Kind, Playlist, SearchResults, TrackList};
+use crate::api::{Home, Item, Kind, Playlist, SearchResults, TrackList};
 use crate::config::{self, Config, Pin};
 use crate::soloist::{self, PlayerState, Soloist};
 use crate::theme;
-use crate::worker::{self, ImageReq, ImageRes, Request, Response};
+use crate::worker::{self, ArtistPage, ImageReq, ImageRes, Request, Response};
 use eframe::egui::{self, Color32, TextureHandle};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
@@ -126,7 +126,10 @@ pub struct RustSpot {
     pub lists: HashMap<String, TrackList>,
     list_order: Vec<String>,
     pub loading: HashSet<String>,
-    pub artists: HashMap<String, (Item, Vec<Album>)>,
+    pub artists: HashMap<String, ArtistPage>,
+    /// Artist name and picture by URI, for the Now Playing panel.
+    pub artist_info: HashMap<String, Item>,
+    checked_artist_for: String,
     pub selected_row: Option<(String, usize)>,
     /// Play this list as soon as it finishes loading (e.g. Liked Songs' play button).
     pending_play: Option<String>,
@@ -205,6 +208,8 @@ impl RustSpot {
             list_order: Vec::new(),
             loading: Default::default(),
             artists: HashMap::new(),
+            artist_info: HashMap::new(),
+            checked_artist_for: String::new(),
             selected_row: None,
             pending_play: None,
             query: String::new(),
@@ -250,11 +255,21 @@ impl RustSpot {
                 app.lists.insert(format!("playlist:{}", p.id), crate::demo::list());
             }
             app.lists.insert("liked".into(), crate::demo::list());
+            if std::env::var_os("RUST_SPOT_DEMO_PLAYING").is_some() {
+                let (item, upcoming) = crate::demo::now_playing();
+                app.player.item = Some(item);
+                app.player.upcoming = upcoming;
+            }
+            let page = crate::demo::artist_page();
+            app.lists.insert("top:artist:a1".into(), TrackList { tracks: page.top.clone(), ..Default::default() });
+            app.artist_info.insert(page.artist.uri.clone(), page.artist.clone());
+            app.artists.insert("artist:a1".into(), page);
             if let Ok(v) = std::env::var("RUST_SPOT_DEMO_VIEW") {
                 app.view = match v.as_str() {
                     "playlist" => View::Playlist("p0".into()),
                     "search" => View::Search,
                     "settings" => View::Settings,
+                    "artist" => View::Artist { id: "a1".into(), name: "The Example Band".into() },
                     _ => View::Home,
                 };
             }
@@ -479,7 +494,7 @@ impl RustSpot {
                 uri: p.uri.clone(),
                 title: p.name.clone(),
                 subtitle: "Pinned · plays only".into(),
-                image: None,
+                ..Default::default()
             })
             .collect()
     }
@@ -602,21 +617,21 @@ impl RustSpot {
                 }
                 Response::Tracks { key, list } => {
                     self.loading.remove(&key);
-                    self.list_order.retain(|k| k != &key);
-                    self.list_order.push(key.clone());
-                    self.lists.insert(key.clone(), list);
-                    while self.list_order.len() > MAX_CACHED_LISTS {
-                        let old = self.list_order.remove(0);
-                        self.lists.remove(&old);
-                    }
+                    self.cache_list(key.clone(), list);
                     if self.pending_play.as_deref() == Some(key.as_str()) {
                         self.pending_play = None;
                         self.play_list(&key);
                     }
                 }
-                Response::ArtistAlbums { key, artist, albums } => {
+                Response::Artist { key, page } => {
                     self.loading.remove(&key);
-                    self.artists.insert(key, (artist, albums));
+                    // Popular songs play like any other list.
+                    let list = TrackList { title: page.artist.title.clone(), tracks: page.top.clone(), ..Default::default() };
+                    self.cache_list(format!("top:{key}"), list);
+                    self.artists.insert(key, page);
+                }
+                Response::ArtistInfo(item) => {
+                    self.artist_info.insert(item.uri.clone(), item);
                 }
                 Response::Saved { uri, saved } => {
                     self.saved.insert(uri, saved);
@@ -683,6 +698,18 @@ impl RustSpot {
                         self.toast(format!("Soloist: {err}"));
                     }
                 }
+            }
+        }
+
+        // Fetch the main artist's picture for "About the artist".
+        if let Some(uri) = self.player.item.as_ref().and_then(|i| i.artist_list.first()).map(|(_, u)| u.clone())
+            && uri != self.checked_artist_for
+            && uri.starts_with("spotify:artist:")
+            && self.signed_in()
+        {
+            self.checked_artist_for = uri.clone();
+            if !self.artist_info.contains_key(&uri) {
+                self.api(Request::ArtistInfo(uri.rsplit(':').next().unwrap_or_default().to_owned()));
             }
         }
 
@@ -772,6 +799,17 @@ impl RustSpot {
             if let Some(Tex { slot: Slot::Ready(_, bytes), .. }) = self.textures.remove(&k) {
                 self.texture_bytes -= bytes;
             }
+        }
+    }
+
+    /// Keeps a loaded track list, dropping the least recently loaded beyond the cap.
+    fn cache_list(&mut self, key: String, list: TrackList) {
+        self.list_order.retain(|k| k != &key);
+        self.list_order.push(key.clone());
+        self.lists.insert(key, list);
+        while self.list_order.len() > MAX_CACHED_LISTS {
+            let old = self.list_order.remove(0);
+            self.lists.remove(&old);
         }
     }
 

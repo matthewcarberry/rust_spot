@@ -2,6 +2,7 @@
 //! Debug builds (or the `demo` feature): run with `RUST_SPOT_DEMO=1`.
 //! Set `RUST_SPOT_DEMO_ART=http://host/dir` to load cover art from
 //! `{dir}/0.jpg` .. `{dir}/9.jpg`, so memory can be measured with art.
+//! Set `RUST_SPOT_DEMO_PLAYING=1` to fill the Now Playing panel too.
 
 use crate::api::{Album, Home, Item, Kind, Playlist, Track, TrackList};
 
@@ -52,10 +53,13 @@ pub fn home() -> Home {
         title: format!("Artist {i}"),
         subtitle: "Artist".into(),
         image: art("a", i),
+        links: Vec::new(),
     };
     let album = |i: usize| {
         Album { id: format!("al{i}"), uri: format!("spotify:album:al{i}"), name: format!("Example Album {i}"),
-            artists: "The Example Band".into(), image: art("al", i), year: "2024".into() }
+            artists: "The Example Band".into(),
+            artist_list: vec![("The Example Band".into(), "spotify:artist:a1".into())], image: art("al", i), year: format!("{}", 2026 - i % 4),
+            album_type: if i.is_multiple_of(3) { "album" } else { "single" }.into() }
         .item()
     };
     Home {
@@ -67,9 +71,45 @@ pub fn home() -> Home {
         followed: (10..16).map(artist).collect(),
         shows: (0..4)
             .map(|i| Item { kind: Kind::Show, id: format!("s{i}"), uri: format!("spotify:show:s{i}"),
-                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: art("s", i) })
+                title: format!("Podcast {i}"), subtitle: "Podcast".into(), image: art("s", i), links: Vec::new() })
             .collect(),
     }
+}
+
+pub fn artist_page() -> crate::worker::ArtistPage {
+    crate::worker::ArtistPage {
+        artist: Item {
+            kind: Kind::Artist,
+            id: "a1".into(),
+            uri: "spotify:artist:a1".into(),
+            title: "The Example Band".into(),
+            subtitle: "Artist".into(),
+            image: art("a", 1),
+            links: Vec::new(),
+        },
+        albums: (0..9)
+            .map(|i| Album { id: format!("al{i}"), uri: format!("spotify:album:al{i}"), name: format!("Example Album {i}"),
+                artists: "The Example Band".into(), artist_list: Vec::new(), image: art("al", i),
+                year: format!("{}", 2026 - i % 4), album_type: if i.is_multiple_of(3) { "album" } else { "single" }.into() })
+            .collect(),
+        top: (0..10).map(track).collect(),
+        playlists: playlists().iter().take(7).map(|p| p.item()).collect(),
+    }
+}
+
+/// A song "playing" in demo mode, plus what's next, for the right panel.
+pub fn now_playing() -> (crate::soloist::Item, Vec<crate::soloist::Item>) {
+    let item = |i: usize| crate::soloist::Item {
+        uri: format!("spotify:track:demo{i}"),
+        name: format!("Demo Song {i}"),
+        artists: "The Example Band".into(),
+        artist_list: vec![("The Example Band".into(), "spotify:artist:a1".into())],
+        parent_name: format!("Example Album {}", i % 4),
+        parent_uri: format!("spotify:album:al{}", i % 4),
+        cover: art("t", i),
+        duration_ms: 200_000,
+    };
+    (item(1), (2..8).map(item).collect())
 }
 
 pub fn list() -> TrackList {
