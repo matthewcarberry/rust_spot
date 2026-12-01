@@ -35,3 +35,73 @@ jobs:
         with:
           name: rust_spot-windows-x86_64
           path: target/release/rust_spot.exe
+
+  # Launches the built exe against a simulated Soloist (tools/fake_soloist.py),
+  # then records RAM use and a screenshot. Hosted runners have no GPU, so this
+  # uses Mesa's software OpenGL (llvmpipe), which makes the RAM figure pessimistic.
+  smoke:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" \
+            "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust_spot-windows-x86_64
+          path: app
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install websockets
+          gh release download -R pal1000/mesa-dist-win --pattern "*release-msvc.7z" -O mesa.7z
+          7z x mesa.7z -omesa > /dev/null
+          cp mesa/x64/*.dll app/
+      - name: Run and measure
+        shell: pwsh
+        run: |
+          $cfgDir = Join-Path $env:APPDATA "rust_spot"
+          New-Item -ItemType Directory -Force $cfgDir | Out-Null
+          $cfg = @{
+            client_id = "ci-dummy"; soloist_api_key = "ci-dummy"; device_name = "rust_spot";
+            launch_soloist = $true; volume = 60;
+            soloist_path = (Resolve-Path tools\fake_soloist.cmd).Path
+          } | ConvertTo-Json
+          Set-Content -Path (Join-Path $cfgDir "config.json") -Value $cfg
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          $p = Start-Process -FilePath app\rust_spot.exe -PassThru
+          Start-Sleep -Seconds 25
+          $p.Refresh()
+          if ($p.HasExited) { Write-Error "rust_spot exited early with code $($p.ExitCode)"; exit 1 }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("screenshot.png")
+          $p.Refresh()
+          $report = @(
+            "rust_spot working set:  {0:N1} MB" -f ($p.WorkingSet64 / 1MB)
+            "rust_spot private:      {0:N1} MB" -f ($p.PrivateMemorySize64 / 1MB)
+            "rust_spot peak working: {0:N1} MB" -f ($p.PeakWorkingSet64 / 1MB)
+          )
+          $report | Tee-Object -FilePath memory.txt
+          Get-Content (Join-Path $env:LOCALAPPDATA "soloist\data\commands.log") -ErrorAction SilentlyContinue | Tee-Object -Append -FilePath memory.txt
+          "## RAM (software OpenGL)`n" + ($report -join "`n") >> $env:GITHUB_STEP_SUMMARY
+          Stop-Process -Id $p.Id -Force
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test
+          path: |
+            screenshot.png
+            memory.txt
