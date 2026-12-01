@@ -4,7 +4,7 @@ A lightweight desktop music player for Spotify, written in Rust.
 
 rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**, and ideally under 80 MB in normal use.
 
-Version: **0.3.0**
+Version: **0.3.1**
 
 ## How it works
 
