@@ -38,6 +38,12 @@ pub enum Icon {
     Pin,
     Person,
     Podcast,
+    Share,
+    Timer,
+    Radio,
+    Album,
+    More,
+    Link,
 }
 
 fn arc(center: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -279,6 +285,40 @@ pub fn paint(p: &Painter, c: Pos2, size: f32, icon: Icon, color: Color32) {
             line(p, arc(v(0.0, -0.2), h * 0.45, PI * 0.75, PI * 2.25, 16), s);
             line(p, arc(v(0.0, -0.2), h * 0.8, PI * 0.75, PI * 2.25, 20), s);
             line(p, vec![v(0.0, 0.0), v(0.0, 0.9)], s);
+        }
+        Icon::Share => {
+            // An open box with an arrow leaving it upwards.
+            line(p, vec![v(-0.35, -0.15), v(-0.75, -0.15), v(-0.75, 0.85), v(0.75, 0.85), v(0.75, -0.15), v(0.35, -0.15)], s);
+            line(p, vec![v(0.0, 0.35), v(0.0, -0.85)], s);
+            line(p, vec![v(-0.35, -0.5), v(0.0, -0.85), v(0.35, -0.5)], s);
+        }
+        Icon::Timer => {
+            p.circle_stroke(v(0.0, 0.12), h * 0.75, s);
+            line(p, vec![v(0.0, 0.12), v(0.0, -0.3)], s);
+            line(p, vec![v(-0.25, -0.92), v(0.25, -0.92)], s);
+        }
+        Icon::Radio => {
+            p.circle_filled(c, h * 0.16, color);
+            for r in [0.48, 0.85] {
+                line(p, arc(c, h * r, -PI * 0.3, PI * 0.3, 10), s);
+                line(p, arc(c, h * r, PI * 0.7, PI * 1.3, 10), s);
+            }
+        }
+        Icon::Album => {
+            p.circle_stroke(c, h * 0.85, s);
+            p.circle_filled(c, h * 0.2, color);
+        }
+        Icon::More => {
+            for x in [-0.65, 0.0, 0.65] {
+                p.circle_filled(v(x, 0.0), h * 0.13, color);
+            }
+        }
+        Icon::Link => {
+            let r = Rect::from_center_size(v(-0.28, 0.28), Vec2::new(size * 0.38, size * 0.62));
+            let r2 = Rect::from_center_size(v(0.28, -0.28), Vec2::new(size * 0.38, size * 0.62));
+            for rr in [r, r2] {
+                p.rect_stroke(rr, size * 0.19, s, eframe::egui::StrokeKind::Middle);
+            }
         }
     }
 }

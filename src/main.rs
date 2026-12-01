@@ -12,6 +12,7 @@ mod theme;
 mod ui;
 mod icons;
 mod mem;
+mod menu;
 mod worker;
 
 fn main() -> eframe::Result<()> {

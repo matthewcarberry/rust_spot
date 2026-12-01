@@ -1,7 +1,7 @@
 //! Application state, background-event handling and actions.
 //! Drawing lives in `ui.rs`.
 
-use crate::api::{Home, Item, Kind, Playlist, SearchResults, TrackList};
+use crate::api::{Home, Item, Kind, Playlist, SearchResults, Track, TrackList};
 use crate::config::{self, Config, Pin};
 use crate::soloist::{self, PlayerState, Soloist};
 use crate::theme;
@@ -86,6 +86,16 @@ pub enum LibFilter {
 pub enum RightPanel {
     NowPlaying,
     Queue,
+    /// The queue panel's "Recently played" tab.
+    Recent,
+}
+
+/// When the sleep timer pauses playback.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Sleep {
+    At(Instant),
+    /// At the end of this song.
+    EndOf(String),
 }
 
 #[derive(PartialEq)]
@@ -152,6 +162,13 @@ pub struct RustSpot {
     /// Liked state of tracks we've asked about (for the heart button).
     pub saved: HashMap<String, bool>,
     checked_saved_for: String,
+    saved_asked: HashSet<String>,
+    pub sleep: Option<Sleep>,
+    /// Recently played songs for the queue panel, newest first.
+    pub recent: Option<Vec<Track>>,
+    pub recent_loading: bool,
+    recent_due: Option<Instant>,
+    recent_track: String,
 
     // Navigation and layout.
     pub view: View,
@@ -226,6 +243,12 @@ impl RustSpot {
             pre_mute_volume: None,
             saved: HashMap::new(),
             checked_saved_for: String::new(),
+            saved_asked: HashSet::new(),
+            sleep: None,
+            recent: None,
+            recent_loading: false,
+            recent_due: None,
+            recent_track: String::new(),
             view: View::Home,
             back: Vec::new(),
             forward: Vec::new(),
@@ -255,6 +278,7 @@ impl RustSpot {
                 app.lists.insert(format!("playlist:{}", p.id), crate::demo::list());
             }
             app.lists.insert("liked".into(), crate::demo::list());
+            app.recent = Some((40..52).map(crate::demo::track).collect());
             if std::env::var_os("RUST_SPOT_DEMO_PLAYING").is_some() {
                 let (item, upcoming) = crate::demo::now_playing();
                 app.player.item = Some(item);
@@ -579,6 +603,82 @@ impl RustSpot {
         }
     }
 
+    /// Asks Spotify (once) whether `uri` is in Liked Songs, for menus.
+    pub fn check_saved(&mut self, uri: &str) {
+        if uri.starts_with("spotify:track:")
+            && !self.saved.contains_key(uri)
+            && self.signed_in()
+            && self.saved_asked.insert(uri.to_owned())
+        {
+            self.api(Request::CheckSaved(uri.to_owned()));
+        }
+    }
+
+    pub fn add_to_playlist(&mut self, p: &Playlist, uri: &str) {
+        self.api(Request::AddToPlaylist { playlist_id: p.id.clone(), playlist_name: p.name.clone(), uri: uri.to_owned() });
+    }
+
+    pub fn load_recent(&mut self) {
+        if self.signed_in() && !self.recent_loading {
+            self.recent_loading = true;
+            self.api(Request::LoadRecent);
+        }
+    }
+
+    pub fn set_sleep(&mut self, s: Option<Sleep>) {
+        self.toast(match &s {
+            None => "Sleep timer turned off".to_owned(),
+            Some(Sleep::EndOf(_)) => "Playback will pause at the end of this song".to_owned(),
+            Some(Sleep::At(t)) => {
+                let mins = (t.saturating_duration_since(Instant::now()).as_secs() + 30) / 60;
+                format!("Playback will pause in {}", if mins >= 60 { "1 hour".to_owned() } else { format!("{mins} minutes") })
+            }
+        });
+        self.sleep = s;
+    }
+
+    /// "12 min left" style label for the sleep timer menu.
+    pub fn sleep_label(&self) -> Option<String> {
+        match &self.sleep {
+            None => None,
+            Some(Sleep::EndOf(_)) => Some("End of song".into()),
+            Some(Sleep::At(t)) => {
+                let secs = t.saturating_duration_since(Instant::now()).as_secs();
+                Some(if secs >= 60 { format!("{} min left", secs.div_ceil(60)) } else { format!("{secs} s left") })
+            }
+        }
+    }
+
+    /// Pauses when the sleep timer runs out, and keeps a repaint scheduled
+    /// so it fires while the window is idle.
+    fn sleep_tick(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.sleep.clone() else { return };
+        let fire = match &s {
+            Sleep::At(t) => {
+                let now = Instant::now();
+                if now < *t {
+                    ctx.request_repaint_after((*t - now).min(Duration::from_secs(30)));
+                }
+                now >= *t
+            }
+            Sleep::EndOf(uri) => {
+                let cur = self.player.item.as_ref();
+                let changed = cur.is_none_or(|i| &i.uri != uri);
+                let left = cur.map(|i| i.duration_ms.saturating_sub(self.player.position_ms())).unwrap_or(0);
+                changed || (self.player.is_playing() && left < 600)
+            }
+        };
+        if fire {
+            self.sleep = None;
+            if self.player.is_playing()
+                && let Some(so) = &self.soloist
+            {
+                so.command("pause");
+            }
+            self.toast("Sleep timer: playback paused");
+        }
+    }
+
     pub fn toggle_saved(&mut self, uri: &str) {
         let now = !self.saved.get(uri).copied().unwrap_or(false);
         self.saved.insert(uri.to_owned(), now);
@@ -596,6 +696,7 @@ impl RustSpot {
             match r {
                 Response::NeedSignIn => {
                     self.auth = Auth::NeedSignIn;
+                    self.recent_loading = false;
                     self.loading.clear();
                     self.home_loading = false;
                 }
@@ -646,7 +747,22 @@ impl RustSpot {
                         s.play_uri(&uri);
                     }
                 }
+                Response::Added { playlist_id, playlist_name } => {
+                    self.toast(format!("Added to {playlist_name}"));
+                    let key = format!("playlist:{playlist_id}");
+                    self.lists.remove(&key);
+                    self.list_order.retain(|k| k != &key);
+                    if let Some(p) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                        p.total = p.total.map(|t| t + 1);
+                    }
+                    self.ensure_loaded();
+                }
+                Response::Recent(t) => {
+                    self.recent_loading = false;
+                    self.recent = Some(t);
+                }
                 Response::Error(e) => {
+                    self.recent_loading = false;
                     self.loading.clear();
                     self.searching = false;
                     self.playlists_loading = false;
@@ -724,6 +840,29 @@ impl RustSpot {
                 self.api(Request::CheckSaved(item.uri.clone()));
             }
         }
+
+        // Keep "Recently played" current: Spotify records a play shortly
+        // after a song changes, so refresh a few seconds later.
+        let cur = self.player.item.as_ref().map(|i| i.uri.clone()).unwrap_or_default();
+        if cur != self.recent_track {
+            self.recent_track = cur;
+            if self.recent.is_some() {
+                self.recent_due = Some(Instant::now() + Duration::from_secs(8));
+            }
+        }
+        if self.right_panel == Some(RightPanel::Recent) {
+            if self.recent.is_none() {
+                self.load_recent();
+            } else if let Some(t) = self.recent_due {
+                if Instant::now() >= t {
+                    self.recent_due = None;
+                    self.load_recent();
+                } else {
+                    ctx.request_repaint_after(t - Instant::now());
+                }
+            }
+        }
+        self.sleep_tick(ctx);
 
         while let Ok(img) = self.img_rx.try_recv() {
             let key = (img.url.clone(), img.size);

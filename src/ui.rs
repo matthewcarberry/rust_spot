@@ -4,6 +4,7 @@ use crate::api::{Album, Item, Kind, Track, TrackList};
 use crate::app::{Auth, HomeFilter, LibFilter, RightPanel, RustSpot, Section, View};
 use crate::config;
 use crate::icons::{self, Icon};
+use crate::menu;
 use crate::soloist;
 use crate::theme::{
     self, ELEVATED, HOVER, PANEL, SELECTED, SUBTEXT, TEXT, accent, accent_dark,
@@ -25,6 +26,23 @@ pub fn draw(app: &mut RustSpot, ui: &mut Ui) {
     }
     if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::L)) {
         app.focus_search = true;
+    }
+    // Mouse back/forward buttons, Alt+Left/Right and keyboard browser keys
+    // move through page history like the desktop app.
+    let (back, fwd) = ctx.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Extra1)
+                || i.key_pressed(egui::Key::BrowserBack)
+                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
+            i.pointer.button_pressed(egui::PointerButton::Extra2)
+                || i.key_pressed(egui::Key::BrowserForward)
+                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)),
+        )
+    });
+    if back {
+        app.go_back();
+    } else if fwd {
+        app.go_forward();
     }
 
     egui::Panel::top("topbar")
@@ -584,16 +602,54 @@ fn right_panel(app: &mut RustSpot, ui: &mut Ui, panel: RightPanel) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
-            let title = match panel {
-                RightPanel::Queue => "Queue".to_owned(),
-                RightPanel::NowPlaying => {
-                    if app.player.context_name.is_empty() { "Now playing".into() } else { app.player.context_name.clone() }
-                }
-            };
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 40.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-                theme::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &title, theme::bold_font(16.0), TEXT, w);
+                let close_w = 40.0;
+                let more_w = if panel == RightPanel::NowPlaying && app.player.item.is_some() { 36.0 } else { 0.0 };
+                let w = ui.available_width() - close_w - more_w;
+                match panel {
+                    RightPanel::NowPlaying => {
+                        let title = if app.player.context_name.is_empty() {
+                            "Now playing".to_owned()
+                        } else {
+                            app.player.context_name.clone()
+                        };
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
+                        let ctx_uri = app.player.context_uri.clone();
+                        if !app.player.context_name.is_empty() && !ctx_uri.is_empty() {
+                            if link_text(ui, r.left_center(), Align2::LEFT_CENTER, &title, theme::bold_font(16.0), TEXT, w, "np-ctx")
+                                .clicked()
+                            {
+                                app.open_uri(&ctx_uri, &title);
+                            }
+                        } else {
+                            theme::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &title, theme::bold_font(16.0), TEXT, w);
+                        }
+                        if let Some(item) = app.player.item.clone() {
+                            let more = theme::icon_button(ui, Icon::More, 16.0, false, "More options");
+                            let song = menu::Song::from_playing(&item);
+                            egui::Popup::menu(&more).show(|ui| menu::song_menu(app, ui, &song, false));
+                        }
+                    }
+                    RightPanel::Queue | RightPanel::Recent => {
+                        // Tabs: Queue | Recently played, underlined in the accent colour.
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        for (tab, label) in [(RightPanel::Queue, "Queue"), (RightPanel::Recent, "Recently played")] {
+                            let sel = panel == tab;
+                            let font = theme::bold_font(15.0);
+                            let tw = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), TEXT).size().x;
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, 28.0), Sense::click());
+                            let c = if sel || resp.hovered() { TEXT } else { SUBTEXT };
+                            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, font, c);
+                            if sel {
+                                ui.painter().hline(r.x_range(), r.bottom() + 3.0, Stroke::new(2.0, accent()));
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                app.right_panel = Some(tab);
+                            }
+                        }
+                        ui.add_space((ui.available_width() - close_w).max(0.0));
+                    }
+                }
                 if theme::icon_button(ui, Icon::Close, 14.0, false, "Close").clicked() {
                     app.right_panel = None;
                     app.cfg.show_now_playing = false;
@@ -608,6 +664,7 @@ fn right_panel(app: &mut RustSpot, ui: &mut Ui, panel: RightPanel) {
                 match panel {
                     RightPanel::NowPlaying => now_playing(app, ui),
                     RightPanel::Queue => queue(app, ui),
+                    RightPanel::Recent => recent(app, ui),
                 }
             });
         });
@@ -630,12 +687,15 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
     cover(app, ui, img, item.cover.as_deref(), Icon::Note, 8.0);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        let tw = ui.available_width() - 40.0;
+        let tw = ui.available_width() - 76.0;
         ui.vertical(|ui| {
             ui.set_width(tw);
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, 30.0), Sense::click());
-            theme::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &item.name, theme::bold_font(22.0), TEXT, tw);
-            if !item.parent_uri.is_empty() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(tw, 30.0), Sense::hover());
+            if item.parent_uri.is_empty() {
+                theme::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &item.name, theme::bold_font(22.0), TEXT, tw);
+            } else if link_text(ui, r.left_center(), Align2::LEFT_CENTER, &item.name, theme::bold_font(22.0), TEXT, tw, "np-title")
+                .clicked()
+            {
                 app.open_uri(&item.parent_uri, &item.parent_name);
             }
             let (r, _) = ui.allocate_exact_size(Vec2::new(tw, 20.0), Sense::hover());
@@ -643,6 +703,10 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
                 app.open_uri(&u, &n);
             }
         });
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let share = theme::icon_button(ui, Icon::Share, 18.0, false, "Share");
+        let song = menu::Song::from_playing(&item);
+        egui::Popup::menu(&share).show(|ui| menu::share_items(ui, &song));
         heart(app, ui, &item.uri, 20.0);
     });
     if item.uri.starts_with("spotify:track:") {
@@ -668,7 +732,7 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
                 });
             });
             ui.add_space(6.0);
-            if queue_row(app, ui, &next, false) {
+            if queue_row(app, ui, &next, false, "np-next") {
                 app.jump_in_queue(0);
             }
         });
@@ -724,7 +788,7 @@ fn queue(app: &mut RustSpot, ui: &mut Ui) {
     ui.add_space(4.0);
     match app.player.item.clone() {
         Some(item) => {
-            queue_row(app, ui, &item, true);
+            queue_row(app, ui, &item, true, "now");
         }
         None => {
             ui.label(RichText::new("Nothing playing").color(SUBTEXT));
@@ -743,29 +807,97 @@ fn queue(app: &mut RustSpot, ui: &mut Ui) {
         ui.label(RichText::new("The queue is empty").color(SUBTEXT));
     }
     for (i, item) in upcoming.iter().enumerate() {
-        if queue_row(app, ui, item, false) {
+        if queue_row(app, ui, item, false, ("up", i)) {
             app.jump_in_queue(i);
         }
     }
 }
 
-/// Paints one queue row. Returns true when an upcoming row was clicked.
-fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool) -> bool {
-    let sense = if current { Sense::hover() } else { Sense::click() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), sense);
-    let resp = if current { resp } else { resp.on_hover_text("Play this song now").on_hover_cursor(egui::CursorIcon::PointingHand) };
-    if resp.hovered() {
+/// The queue panel's "Recently played" tab: newest first; click to play.
+fn recent(app: &mut RustSpot, ui: &mut Ui) {
+    let Some(list) = app.recent.clone() else {
+        spinner_block(ui);
+        return;
+    };
+    if list.is_empty() {
+        ui.label(RichText::new("Songs you play will show up here").color(SUBTEXT));
+        return;
+    }
+    let uris: Vec<String> = list.iter().map(|t| t.uri.clone()).collect();
+    for (i, t) in list.iter().enumerate() {
+        let item = soloist::Item {
+            uri: t.uri.clone(),
+            name: t.name.clone(),
+            artists: t.artists.clone(),
+            artist_list: t.artist_list.clone(),
+            parent_name: t.album.clone(),
+            parent_uri: t.album_uri.clone().unwrap_or_default(),
+            cover: t.image.clone(),
+            duration_ms: t.duration_ms,
+        };
+        if queue_row(app, ui, &item, false, ("recent", i)) {
+            app.play_uris(uris.clone(), i);
+        }
+    }
+}
+
+/// Paints one queue row like the desktop app: on hover the row lights up,
+/// a play button covers the art and a ••• menu button appears. The song
+/// name links to its album and each artist to their page. Returns true when
+/// a playable row was clicked.
+fn queue_row(app: &mut RustSpot, ui: &mut Ui, item: &soloist::Item, current: bool, salt: impl std::hash::Hash + std::fmt::Debug + Copy) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    // Hover also counts while this row's menu is open.
+    let menu_id = ui.scope_id().with((salt, "q-more"));
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id.with("popup"));
+    let hovered = resp.contains_pointer() || menu_open;
+    if hovered {
         ui.painter().rect_filled(rect, 6, HOVER);
     }
     let img = Rect::from_min_size(rect.min + Vec2::new(4.0, 8.0), Vec2::splat(40.0));
     cover(app, ui, img, item.cover.as_deref(), Icon::Note, 4.0);
+    if hovered && !current {
+        ui.painter().rect_filled(img, 4, Color32::from_black_alpha(140));
+        icons::paint(ui.painter(), img.center(), 16.0, Icon::Play, TEXT);
+    }
     let x = img.right() + 12.0;
-    let w = rect.right() - x - 4.0;
-    let p = ui.painter();
-    theme::text(p, Pos2::new(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &item.name, theme::font(14.5),
-        if current { accent() } else { TEXT }, w);
-    theme::text(p, Pos2::new(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &item.artists, theme::font(13.0), SUBTEXT, w);
-    !current && resp.clicked()
+    let more_w = if hovered { 36.0 } else { 4.0 };
+    let w = rect.right() - x - more_w;
+    let title_color = if current { accent() } else { TEXT };
+    let title_pos = Pos2::new(x, rect.center().y - 9.0);
+    let mut link = None;
+    if item.parent_uri.starts_with("spotify:album:") {
+        if link_text(ui, title_pos, Align2::LEFT_CENTER, &item.name, theme::font(14.5), title_color, w, (salt, "q-title")).clicked() {
+            link = Some((item.parent_uri.clone(), item.parent_name.clone()));
+        }
+    } else {
+        theme::text(ui.painter(), title_pos, Align2::LEFT_CENTER, &item.name, theme::font(14.5), title_color, w);
+    }
+    let artist_color = if hovered { TEXT } else { SUBTEXT };
+    if let Some(c) = links(ui, Pos2::new(x, rect.center().y + 11.0), &item.artist_list, &item.artists,
+        theme::font(13.0), artist_color, w, (salt, "q-artists"))
+    {
+        link = Some(c);
+    }
+    let song = menu::Song::from_playing(item);
+    let mut more_clicked = false;
+    if hovered {
+        let c = Pos2::new(rect.right() - 20.0, rect.center().y);
+        let more = ui.interact(Rect::from_center_size(c, Vec2::splat(28.0)), menu_id, Sense::click());
+        icons::paint(ui.painter(), c, 16.0, Icon::More, if more.hovered() { TEXT } else { SUBTEXT });
+        let more = more.on_hover_text(format!("More options for {}", item.name)).on_hover_cursor(egui::CursorIcon::PointingHand);
+        more_clicked = more.clicked();
+        egui::Popup::menu(&more).show(|ui| menu::song_menu(app, ui, &song, false));
+    }
+    resp.container_context_menu(|ui| menu::song_menu(app, ui, &song, false));
+    if let Some((u, n)) = link {
+        app.open_uri(&u, &n);
+        return false;
+    }
+    !current && !more_clicked && resp.clicked()
 }
 
 fn heart(app: &mut RustSpot, ui: &mut Ui, uri: &str, size: f32) {
@@ -829,6 +961,31 @@ fn links(
     clicked
 }
 
+/// Paints `s` as a link: white and underlined on hover, with a hand cursor.
+/// Returns the response so the caller can act on a click.
+#[allow(clippy::too_many_arguments)]
+fn link_text(
+    ui: &Ui,
+    pos: Pos2,
+    align: Align2,
+    s: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Response {
+    let p = ui.painter();
+    let r = theme::text(p, pos, align, s, font.clone(), color, max_w);
+    let resp = ui.interact(r, ui.scope_id().with((salt, "link-text")), Sense::click());
+    if resp.hovered() {
+        // Grey text brightens; white or accent text keeps its colour.
+        let c = if color == SUBTEXT { TEXT } else { color };
+        theme::text(p, r.left_top(), Align2::LEFT_TOP, s, font, c, r.width() + 1.0);
+        p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, c));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 // ---------------------------------------------------------------------------
 // Player bar
 
@@ -859,18 +1016,25 @@ fn player_bar(app: &mut RustSpot, ui: &mut Ui) {
         Some(item) => {
             let img = Rect::from_min_size(Pos2::new(left.left() + 4.0, left.center().y - 28.0), Vec2::splat(56.0));
             cover(app, ui, img, item.cover.as_deref(), Icon::Note, 4.0);
+            let song = menu::Song::from_playing(&item);
             let img_resp = ui.interact(img, ui.scope_id().with("np-cover"), Sense::click());
+            img_resp.context_menu(|ui| menu::song_menu(app, ui, &song, false));
             if img_resp.on_hover_text("Now playing view").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 app.right_panel = Some(RightPanel::NowPlaying);
             }
             let x = img.right() + 14.0;
             let w = left.right() - x - 44.0;
-            let title_rect = theme::text(ui.painter(), Pos2::new(x, left.center().y - 10.0), Align2::LEFT_CENTER,
-                &item.name, theme::font(14.5), TEXT, w);
-            let title_resp = ui.interact(title_rect, ui.scope_id().with("np-title"), Sense::click());
-            if !item.parent_uri.is_empty() && title_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                app.open_uri(&item.parent_uri, &item.parent_name);
-            }
+            let title_pos = Pos2::new(x, left.center().y - 10.0);
+            let title_rect = if item.parent_uri.is_empty() {
+                theme::text(ui.painter(), title_pos, Align2::LEFT_CENTER, &item.name, theme::font(14.5), TEXT, w)
+            } else {
+                let r = link_text(ui, title_pos, Align2::LEFT_CENTER, &item.name, theme::font(14.5), TEXT, w, "bar-title");
+                if r.clicked() {
+                    app.open_uri(&item.parent_uri, &item.parent_name);
+                }
+                r.context_menu(|ui| menu::song_menu(app, ui, &song, false));
+                r.rect
+            };
             if let Some((u, n)) = links(ui, Pos2::new(x, left.center().y + 11.0), &item.artist_list, &item.artists,
                 theme::font(12.5), SUBTEXT, w, "bar-artists")
             {
@@ -999,7 +1163,7 @@ fn player_bar(app: &mut RustSpot, ui: &mut Ui) {
         {
             s.command("activate");
         }
-        let q = app.right_panel == Some(RightPanel::Queue);
+        let q = matches!(app.right_panel, Some(RightPanel::Queue | RightPanel::Recent));
         if theme::icon_button(ui, Icon::Queue, 18.0, q, "Queue").clicked() {
             app.right_panel = if q { None } else { Some(RightPanel::Queue) };
         }
@@ -1087,15 +1251,33 @@ fn card(app: &mut RustSpot, ui: &mut Ui, item: &Item, w: f32, playing: bool) -> 
     if !ui.is_rect_visible(rect) {
         return CardAction::None;
     }
-    if resp.hovered() {
+    if resp.contains_pointer() {
         ui.painter().rect_filled(rect, 8, ELEVATED);
     }
     let img = Rect::from_min_size(rect.min + Vec2::splat(10.0), Vec2::splat(w - 20.0));
     item_art(app, ui, img, item, 6.0);
-    let p = ui.painter();
-    theme::text(p, Pos2::new(img.left(), img.bottom() + 16.0), Align2::LEFT_CENTER, &item.title,
-        theme::font(15.0), if playing { accent() } else { TEXT }, img.width());
     let mut action = CardAction::None;
+    // The title is a link: songs go to their album, everything else opens.
+    let title_color = if playing { accent() } else { TEXT };
+    let title_pos = Pos2::new(img.left(), img.bottom() + 16.0);
+    let title_target = match item.kind {
+        Kind::Track => item.album.clone().map(|(n, u)| CardAction::Link(u, n)),
+        Kind::Pin => None,
+        _ => Some(CardAction::Open),
+    };
+    match title_target {
+        Some(t) => {
+            if link_text(ui, title_pos, Align2::LEFT_CENTER, &item.title, theme::font(15.0), title_color, img.width(), ("card-title", &item.uri))
+                .clicked()
+            {
+                action = t;
+            }
+        }
+        None => {
+            theme::text(ui.painter(), title_pos, Align2::LEFT_CENTER, &item.title, theme::font(15.0), title_color, img.width());
+        }
+    }
+    let p = ui.painter();
     // Artist names are links when we know them (songs and albums), the
     // rest of the subtitle (e.g. an album's year) is plain text.
     let joined = item.links.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
@@ -1116,7 +1298,7 @@ fn card(app: &mut RustSpot, ui: &mut Ui, item: &Item, w: f32, playing: bool) -> 
         }
     }
 
-    let show_btn = resp.hovered() || playing;
+    let show_btn = resp.contains_pointer() || playing;
     if show_btn {
         let c = img.right_bottom() - Vec2::new(30.0, 30.0);
         let btn = Rect::from_center_size(c, Vec2::splat(48.0));
@@ -1129,7 +1311,27 @@ fn card(app: &mut RustSpot, ui: &mut Ui, item: &Item, w: f32, playing: bool) -> 
     if matches!(action, CardAction::None) && resp.clicked() {
         action = CardAction::Open;
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if item.kind == Kind::Track {
+        let song = menu::Song::from_item(item);
+        resp.container_context_menu(|ui| menu::song_menu(app, ui, &song, false));
+    } else {
+        resp.container_context_menu(|ui| {
+            ui.set_min_width(220.0);
+            if menu::item(ui, Icon::Play, "Play", None).clicked() {
+                action = CardAction::Play;
+                ui.close();
+            }
+            if item.kind != Kind::Pin && menu::item(ui, Icon::Forward, "Open", None).clicked() {
+                action = CardAction::Open;
+                ui.close();
+            }
+            if item.uri.starts_with("spotify:") && menu::item(ui, Icon::Link, "Copy link", None).clicked() {
+                ui.ctx().copy_text(menu::web_link(&item.uri));
+                ui.close();
+            }
+        });
+    }
     action
 }
 
@@ -1204,6 +1406,7 @@ fn track_items(tracks: &[Track]) -> Vec<Item> {
             subtitle: t.artists.clone(),
             image: t.image.clone(),
             links: t.artist_list.clone(),
+            album: t.album_uri.clone().map(|u| (t.album.clone(), u)),
         })
         .collect()
 }
@@ -1390,9 +1593,9 @@ fn list_view(app: &mut RustSpot, ui: &mut Ui, key: &str) {
         spinner_block(ui);
         return;
     }
-    let (title, subtitle, image, note, n) = {
+    let (title, subtitle, image, note, n, header_links) = {
         let l = &app.lists[key];
-        (l.title.clone(), l.subtitle.clone(), l.image.clone(), l.note.clone(), l.tracks.len())
+        (l.title.clone(), l.subtitle.clone(), l.image.clone(), l.note.clone(), l.tracks.len(), l.links.clone())
     };
     let is_liked = key == "liked";
     let kind_label = if is_liked || key.starts_with("playlist") {
@@ -1441,7 +1644,21 @@ fn list_view(app: &mut RustSpot, ui: &mut Ui, key: &str) {
         size -= 6.0;
     }
     theme::text(p, Pos2::new(x, art.bottom() - 40.0), Align2::LEFT_BOTTOM, &title, theme::bold_font(size), TEXT, tw);
-    theme::text(p, Pos2::new(x, art.bottom() - 6.0), Align2::LEFT_BOTTOM, &subtitle, theme::font(14.0), SUBTEXT, tw);
+    // Album pages: the artist names at the start of the subtitle are links.
+    let joined = header_links.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    let sub_y = art.bottom() - 6.0 - 9.0;
+    match subtitle.strip_prefix(&joined).filter(|_| !header_links.is_empty()) {
+        Some(rest) => {
+            let fw = ui.painter().layout_no_wrap(joined.clone(), theme::bold_font(14.0), TEXT).size().x.min(tw);
+            if let Some((u, nm)) = links(ui, Pos2::new(x, sub_y), &header_links, "", theme::bold_font(14.0), TEXT, fw + 2.0, "hdr-artists") {
+                app.open_uri(&u, &nm);
+            }
+            theme::text(ui.painter(), Pos2::new(x + fw, sub_y), Align2::LEFT_CENTER, rest, theme::font(14.0), SUBTEXT, tw - fw);
+        }
+        None => {
+            theme::text(p, Pos2::new(x, art.bottom() - 6.0), Align2::LEFT_BOTTOM, &subtitle, theme::font(14.0), SUBTEXT, tw);
+        }
+    }
 
     // Action row.
     Frame::new().inner_margin(Margin::symmetric(24, 16)).show(ui, |ui| {
@@ -1557,12 +1774,12 @@ fn track_row(
     let selected = app.selected_row.as_ref() == Some(&(key.to_owned(), idx));
     if selected {
         ui.painter().rect_filled(rect, 4, SELECTED);
-    } else if resp.hovered() {
+    } else if resp.contains_pointer() {
         ui.painter().rect_filled(rect, 4, HOVER);
     }
     let cols = columns(rect, show_album, show_date);
     let title_color = if playing { accent() } else { TEXT };
-    if resp.hovered() {
+    if resp.contains_pointer() {
         icons::paint(ui.painter(), cols.num.center(), 13.0, Icon::Play, TEXT);
     } else if playing && app.player.is_playing() {
         icons::paint(ui.painter(), cols.num.center(), 14.0, Icon::Volume2, accent());
@@ -1577,11 +1794,27 @@ fn track_row(
         tx = img.right() + 12.0;
     }
     let tw = cols.title.right() - tx - 8.0;
-    let p = ui.painter();
-    theme::text(p, Pos2::new(tx, rect.center().y - 10.0), Align2::LEFT_CENTER, &t.name, theme::font(15.5), title_color, tw);
-    let artist_color = if resp.hovered() { TEXT } else { SUBTEXT };
-    let mut link_clicked = links(ui, Pos2::new(tx, rect.center().y + 11.0), &t.artist_list, &t.artists,
-        theme::font(13.5), artist_color, tw, (key, idx, "a"));
+    let title_pos = Pos2::new(tx, rect.center().y - 10.0);
+    // The song name links to its album, except on that album's own page.
+    let mut link_clicked = None;
+    match t.album_uri.as_ref().filter(|u| u.starts_with("spotify:album:") && !key.starts_with("album:")) {
+        Some(album_uri) => {
+            if link_text(ui, title_pos, Align2::LEFT_CENTER, &t.name, theme::font(15.5), title_color, tw, (key, idx, "t"))
+                .clicked()
+            {
+                link_clicked = Some((album_uri.clone(), t.album.clone()));
+            }
+        }
+        None => {
+            theme::text(ui.painter(), title_pos, Align2::LEFT_CENTER, &t.name, theme::font(15.5), title_color, tw);
+        }
+    }
+    let artist_color = if resp.contains_pointer() { TEXT } else { SUBTEXT };
+    if let Some(c) = links(ui, Pos2::new(tx, rect.center().y + 11.0), &t.artist_list, &t.artists,
+        theme::font(13.5), artist_color, tw, (key, idx, "a"))
+    {
+        link_clicked = Some(c);
+    }
     if let Some(a) = cols.album {
         let album = [(t.album.clone(), t.album_uri.clone().unwrap_or_default())];
         if let Some(c) = links(ui, Pos2::new(a.left(), rect.center().y), &album, &t.album,
@@ -1606,47 +1839,8 @@ fn track_row(
     } else if resp.clicked() {
         app.selected_row = Some((key.to_owned(), idx));
     }
-    resp.context_menu(|ui| {
-        if ui.button("Play").clicked() {
-            app.play_track_in_list(key, idx);
-            ui.close();
-        }
-        if ui.button("Add to queue").clicked() {
-            app.queue_track(&t.uri);
-            ui.close();
-        }
-        if t.uri.starts_with("spotify:track:") && ui.button("Start radio").clicked() {
-            app.start_radio(&t.uri, &t.name);
-            ui.close();
-        }
-        for (name, uri) in &t.artist_list {
-            if !uri.is_empty() && ui.button(format!("Go to {name}")).clicked() {
-                app.open_uri(uri, name);
-                ui.close();
-            }
-        }
-        if t.uri.starts_with("spotify:track:") {
-            let saved = app.saved.get(&t.uri).copied();
-            let label = if saved == Some(true) { "Remove from Liked Songs" } else { "Save to Liked Songs" };
-            if ui.button(label).clicked() {
-                app.toggle_saved(&t.uri);
-                ui.close();
-            }
-        }
-        if let Some(album_uri) = &t.album_uri
-            && !key.starts_with("album:")
-            && ui.button("Go to album").clicked()
-        {
-            let u = album_uri.clone();
-            app.open_uri(&u, &t.album);
-            ui.close();
-        }
-        if ui.button("Copy song link").clicked() {
-            let link = t.uri.replacen("spotify:", "https://open.spotify.com/", 1).replacen(':', "/", 1);
-            ui.ctx().copy_text(link);
-            ui.close();
-        }
-    });
+    let song = menu::Song::from_track(t);
+    resp.container_context_menu(|ui| menu::song_menu(app, ui, &song, key.starts_with("album:")));
 }
 
 // ----- Artist -----
@@ -1848,20 +2042,42 @@ fn search_view(app: &mut RustSpot, ui: &mut Ui) {
 
 fn top_result(app: &mut RustSpot, ui: &mut Ui, item: &Item, w: f32) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 232.0), Sense::click());
-    ui.painter().rect_filled(rect, 8, if resp.hovered() { HOVER } else { ELEVATED });
+    ui.painter().rect_filled(rect, 8, if resp.contains_pointer() { HOVER } else { ELEVATED });
     let art = Rect::from_min_size(rect.min + Vec2::splat(20.0), Vec2::splat(96.0));
     item_art(app, ui, art, item, 6.0);
+    let title = link_text(ui, Pos2::new(rect.left() + 20.0, art.bottom() + 30.0), Align2::LEFT_CENTER, &item.title,
+        theme::bold_font(30.0), TEXT, w - 40.0, ("top-title", &item.uri));
+    if title.clicked() {
+        match (&item.kind, &item.album) {
+            (Kind::Track, Some((n, u))) => app.open_uri(u, n),
+            (Kind::Track, None) => app.play_item(item),
+            _ => app.open_item(item),
+        }
+        return;
+    }
     let p = ui.painter();
-    theme::text(p, Pos2::new(rect.left() + 20.0, art.bottom() + 30.0), Align2::LEFT_CENTER, &item.title,
-        theme::bold_font(30.0), TEXT, w - 40.0);
-    let label = match item.kind {
-        Kind::Artist => "Artist".to_owned(),
-        _ => format!("Song · {}", item.subtitle),
-    };
-    theme::text(p, Pos2::new(rect.left() + 20.0, art.bottom() + 66.0), Align2::LEFT_CENTER, &label,
-        theme::font(14.0), SUBTEXT, w - 100.0);
+    let label_pos = Pos2::new(rect.left() + 20.0, art.bottom() + 66.0);
+    let mut link = None;
+    match item.kind {
+        Kind::Artist => {
+            theme::text(p, label_pos, Align2::LEFT_CENTER, "Artist", theme::font(14.0), SUBTEXT, w - 100.0);
+        }
+        _ => {
+            let r = theme::text(p, label_pos, Align2::LEFT_CENTER, "Song · ", theme::font(14.0), SUBTEXT, w - 100.0);
+            link = links(ui, r.right_center(), &item.links, &item.subtitle, theme::font(14.0), TEXT,
+                w - 100.0 - r.width(), ("top-artists", &item.uri));
+        }
+    }
+    if let Some((u, n)) = link {
+        app.open_uri(&u, &n);
+        return;
+    }
+    if item.kind == Kind::Track {
+        let song = menu::Song::from_item(item);
+        resp.container_context_menu(|ui| menu::song_menu(app, ui, &song, false));
+    }
     let mut played = false;
-    if resp.hovered() {
+    if resp.contains_pointer() {
         let c = rect.right_bottom() - Vec2::new(44.0, 44.0);
         let br = ui.interact(Rect::from_center_size(c, Vec2::splat(48.0)), resp.id.with("play"), Sense::click());
         theme::paint_accent_play(ui.painter(), c, 48.0, br.hovered());
