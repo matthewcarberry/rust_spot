@@ -1039,7 +1039,10 @@ impl eframe::App for RustSpot {
         crate::ui::draw(self, ui);
         self.housekeeping(&ctx);
         // Keep the progress bar moving while playing; otherwise stay idle (no CPU use).
-        if self.player.is_playing() {
+        // Nothing is visible while minimised, so don't wake up at all then:
+        // the drawing memory the trim released stays out of RAM.
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if self.player.is_playing() && !minimized {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
