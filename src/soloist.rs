@@ -292,6 +292,8 @@ pub struct Item {
     pub uri: String,
     pub name: String,
     pub artists: String,
+    /// (name, uri) per artist, for clickable links.
+    pub artist_list: Vec<(String, String)>,
     pub parent_name: String,
     pub parent_uri: String,
     pub cover: Option<String>,
@@ -344,6 +346,21 @@ fn parse_entity(v: &Value) -> Option<Item> {
         return None;
     }
     let d = v.get("decorations").cloned().unwrap_or(Value::Null);
+    let artist_list: Vec<(String, String)> = d
+        .get("creators")
+        .and_then(Value::as_array)
+        .map(|c| {
+            c.iter()
+                .map(|x| {
+                    (
+                        str_at(x, &["entity", "decorations", "identity", "name"]).to_owned(),
+                        str_at(x, &["entity", "uri"]).to_owned(),
+                    )
+                })
+                .filter(|(n, _)| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let artists = d
         .get("creators")
         .and_then(Value::as_array)
@@ -360,8 +377,8 @@ fn parse_entity(v: &Value) -> Option<Item> {
         .and_then(|vi| vi.get("cover"))
         .and_then(Value::as_array)
         .and_then(|covers| {
-            // Prefer "default" (mid-size), then "small", then anything.
-            ["default", "small", "large", "xlarge"].iter().find_map(|want| {
+            // Prefer the larger sizes so art stays sharp when shown big.
+            ["large", "xlarge", "default", "small"].iter().find_map(|want| {
                 covers
                     .iter()
                     .find(|c| c.get("size").and_then(Value::as_str) == Some(want))
@@ -374,6 +391,7 @@ fn parse_entity(v: &Value) -> Option<Item> {
         uri: str_at(v, &["uri"]).to_owned(),
         name: str_at(&d, &["identity", "name"]).to_owned(),
         artists,
+        artist_list,
         parent_name: str_at(&d, &["parent", "entity", "decorations", "identity", "name"]).to_owned(),
         parent_uri: str_at(&d, &["parent", "entity", "uri"]).to_owned(),
         cover,
@@ -545,6 +563,7 @@ mod tests {
         assert_eq!(item.artists, "A, B");
         assert_eq!(item.parent_name, "The Album");
         assert_eq!(item.cover.as_deref(), Some("http://d"));
+        assert_eq!(item.artist_list[1], ("B".to_owned(), "spotify:artist:2".to_owned()));
         assert_eq!(item.duration_ms, 210000);
         assert_eq!(s.context_name, "Mix");
         assert_eq!(s.volume, 65);

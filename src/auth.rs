@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read \
-                      user-read-playback-state user-modify-playback-state";
+                      user-library-modify user-read-playback-state user-modify-playback-state \
+                      user-read-recently-played user-top-read user-follow-read";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Token {
@@ -23,6 +24,9 @@ pub struct Token {
     pub refresh_token: String,
     /// Unix time (seconds) after which the access token should be refreshed.
     pub expires_at: u64,
+    /// Space-separated scopes Spotify granted.
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +34,8 @@ struct TokenResponse {
     access_token: String,
     expires_in: u64,
     refresh_token: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -40,6 +46,13 @@ fn now_secs() -> u64 {
 }
 
 impl Token {
+    /// True if this token was granted every scope the current version needs.
+    /// Tokens from older versions lack newer scopes, so the user signs in again.
+    pub fn has_all_scopes(&self) -> bool {
+        let have: std::collections::HashSet<&str> = self.scope.split_whitespace().collect();
+        SCOPES.split_whitespace().all(|s| have.contains(s))
+    }
+
     pub fn is_expired(&self) -> bool {
         now_secs() + 60 >= self.expires_at
     }
@@ -63,7 +76,13 @@ impl Token {
         let _ = std::fs::remove_file(config::token_file());
     }
 
-    fn from_response(r: TokenResponse, old_refresh: Option<&str>) -> Result<Self, String> {
+    fn from_response(r: TokenResponse, old: Option<&Token>) -> Result<Self, String> {
+        let old_refresh = old.map(|t| t.refresh_token.as_str());
+        let scope = r
+            .scope
+            .clone()
+            .or_else(|| old.map(|t| t.scope.clone()))
+            .unwrap_or_default();
         let refresh_token = r
             .refresh_token
             .or_else(|| old_refresh.map(str::to_owned))
@@ -72,6 +91,7 @@ impl Token {
             access_token: r.access_token,
             refresh_token,
             expires_at: now_secs() + r.expires_in,
+            scope,
         })
     }
 }
@@ -139,7 +159,7 @@ pub fn refresh(client_id: &str, token: &Token) -> Result<Token, String> {
         .body_mut()
         .read_json()
         .map_err(|e| format!("Bad token response: {e}"))?;
-    let token = Token::from_response(resp, Some(&token.refresh_token))?;
+    let token = Token::from_response(resp, Some(token))?;
     token.save();
     Ok(token)
 }

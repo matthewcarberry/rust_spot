@@ -5,8 +5,12 @@ mod api;
 mod app;
 mod auth;
 mod config;
+#[cfg(debug_assertions)]
+mod demo;
 mod soloist;
 mod theme;
+mod ui;
+mod icons;
 mod worker;
 
 fn main() -> eframe::Result<()> {
@@ -15,7 +19,7 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("rust_spot")
-            .with_inner_size([1200.0, 780.0])
+            .with_inner_size([1400.0, 880.0])
             .with_min_inner_size([820.0, 560.0]),
         // No MSAA/depth/stencil buffers: egui doesn't need them.
         multisampling: 0,

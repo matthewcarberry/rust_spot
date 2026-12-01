@@ -1,7 +1,7 @@
 //! Background threads: one for Spotify Web API calls, a small pool for cover art.
 //! The UI thread never blocks on the network.
 
-use crate::api::{self, Album, Api, ApiError, Playlist, SearchResults, TrackList};
+use crate::api::{self, Album, Api, ApiError, Home, Item, Playlist, SearchResults, TrackList};
 use crate::auth::{self, Token};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,12 @@ pub enum Request {
     LoadAlbum(String),
     LoadLiked,
     LoadArtist { id: String, name: String },
+    LoadShow(String),
+    /// Home sections; needs the user's playlists to name recent playlist contexts.
+    LoadHome(Vec<Playlist>),
     Search(String),
+    CheckSaved(String),
+    SetSaved { uri: String, saved: bool },
     /// Play a track inside a playlist/album on our Soloist device.
     PlayInContext { device: String, context_uri: String, track_uri: String },
     /// Play an explicit list of tracks from `offset` (Liked Songs, search results).
@@ -28,7 +33,9 @@ pub enum Response {
     SignedIn(String),
     Playlists(Vec<Playlist>),
     Tracks { key: String, list: TrackList },
-    ArtistAlbums { key: String, name: String, albums: Vec<Album> },
+    ArtistAlbums { key: String, artist: Item, albums: Vec<Album> },
+    Home(Home),
+    Saved { uri: String, saved: bool },
     Search { query: String, results: SearchResults },
     /// Web API playback failed, so the UI should fall back to Soloist's `play uri`.
     PlayFallback { uri: String, reason: String },
@@ -67,6 +74,10 @@ fn handle(api: &mut Option<Api>, req: Request) -> Option<Response> {
     match req {
         Request::Restore { client_id } => {
             let Some(token) = Token::load() else { return Some(Response::NeedSignIn) };
+            if !token.has_all_scopes() {
+                // Saved by an older version: sign in again to grant the new permissions.
+                return Some(Response::NeedSignIn);
+            }
             let mut a = Api::new(client_id, token);
             Some(match a.me() {
                 Ok(name) => {
@@ -110,10 +121,31 @@ fn handle(api: &mut Option<Api>, req: Request) -> Option<Response> {
                     .liked_songs()
                     .map(|list| Response::Tracks { key: "liked".into(), list })
                     .unwrap_or_else(err),
-                Request::LoadArtist { id, name } => a
-                    .artist_albums(&id)
-                    .map(|albums| Response::ArtistAlbums { key: format!("artist:{id}"), name, albums })
+                Request::LoadArtist { id, name } => {
+                    let artist = a.artist(&id).unwrap_or(Item {
+                        kind: api::Kind::Artist,
+                        id: id.clone(),
+                        uri: format!("spotify:artist:{id}"),
+                        title: name,
+                        ..Default::default()
+                    });
+                    a.artist_albums(&id)
+                        .map(|albums| Response::ArtistAlbums { key: format!("artist:{id}"), artist, albums })
+                        .unwrap_or_else(err)
+                }
+                Request::LoadShow(id) => a
+                    .show(&id)
+                    .map(|list| Response::Tracks { key: format!("show:{id}"), list })
                     .unwrap_or_else(err),
+                Request::LoadHome(playlists) => a.home(&playlists).map(Response::Home).unwrap_or_else(err),
+                Request::CheckSaved(uri) => match a.is_saved(&uri) {
+                    Ok(saved) => Response::Saved { uri, saved },
+                    Err(_) => return None,
+                },
+                Request::SetSaved { uri, saved } => match a.set_saved(&uri, saved) {
+                    Ok(()) => Response::Saved { uri, saved },
+                    Err(e) => Response::Error(format!("Couldn't update Liked Songs: {e}")),
+                },
                 Request::Search(q) => a
                     .search(&q)
                     .map(|results| Response::Search { query: q, results })
@@ -161,6 +193,8 @@ pub struct ImageRes {
     pub url: String,
     pub size: u32,
     pub image: Option<eframe::egui::ColorImage>,
+    /// Average colour, used to tint page headers like the desktop app does.
+    pub avg: Option<eframe::egui::Color32>,
 }
 
 pub fn spawn_images(repaint: impl Fn() + Send + Sync + 'static) -> (Sender<ImageReq>, Receiver<ImageRes>) {
@@ -181,7 +215,8 @@ pub fn spawn_images(repaint: impl Fn() + Send + Sync + 'static) -> (Sender<Image
                         Err(_) => return,
                     };
                     let image = fetch_image(&req.url, req.size);
-                    if tx.send(ImageRes { url: req.url, size: req.size, image }).is_err() {
+                    let avg = image.as_ref().map(average_color);
+                    if tx.send(ImageRes { url: req.url, size: req.size, image, avg }).is_err() {
                         return;
                     }
                     repaint();
@@ -204,10 +239,28 @@ fn fetch_image(url: &str, size: u32) -> Option<eframe::egui::ColorImage> {
         .ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
     // Downscale on this thread so the GPU texture (and RAM) stays small.
-    let img = img.thumbnail(size, size).to_rgba8();
+    // High-quality downscale (never upscale) so covers stay crisp.
+    let img = if img.width() > size || img.height() > size {
+        img.resize(size, size, image::imageops::FilterType::CatmullRom)
+    } else {
+        img
+    };
+    let img = img.to_rgba8();
     let (w, h) = img.dimensions();
     Some(eframe::egui::ColorImage::from_rgba_unmultiplied(
         [w as usize, h as usize],
         img.as_raw(),
     ))
+}
+
+fn average_color(img: &eframe::egui::ColorImage) -> eframe::egui::Color32 {
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for p in img.pixels.iter().step_by(7) {
+        r += p.r() as u64;
+        g += p.g() as u64;
+        b += p.b() as u64;
+        n += 1;
+    }
+    let n = n.max(1);
+    eframe::egui::Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
 }
