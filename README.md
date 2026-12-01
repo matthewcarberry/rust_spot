@@ -4,7 +4,7 @@ A lightweight desktop music player for Spotify, written in Rust.
 
 rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**, and ideally under 80 MB in normal use.
 
-Version: **0.3.0**
+Version: **0.3.1**
 
 ## How it works
 
@@ -113,7 +113,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 - Cover art is downloaded at full size for sharpness, then downscaled to the size it's shown at before it reaches the GPU. Art is held in a 16 MB budget, and art that hasn't been on screen for 90 seconds is dropped.
 - Nothing redraws while music is paused. While playing, the window redraws only 4 times a second to move the progress bar.
 - Long playlists are read from Spotify one page at a time, so only one page of raw data is in memory at once.
-- On Windows, rust_spot hands pages it isn't using back to Windows (it trims its working set) about 15 seconds after start-up, after cover art finishes loading, and whenever you minimise or leave the window. Nothing is lost: a page that's needed again comes straight back.
+- On Windows, rust_spot hands pages it isn't using back to Windows (it trims its working set) about 15 seconds after start-up, after cover art finishes loading, and whenever you minimise or leave the window. Nothing is lost: a page that's needed again comes straight back. While minimised it stops redrawing entirely, so that memory stays released while music plays.
 - **Settings → Status** shows the memory rust_spot is using. The first figure is the same as the Memory column in Task Manager.
 
 Most of the remaining memory belongs to your graphics driver, which loads into every app that draws with the GPU, so the total depends on your PC.
