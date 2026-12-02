@@ -42,23 +42,33 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// A 64 px disc in the default accent blue with three equaliser bars, drawn in code.
+/// A 64 px blue rounded square with three equaliser bars, drawn in code.
+/// It's deliberately not a circle or Spotify green: Spotify's design rules
+/// don't allow app icons that look like their logo. tools/make_icon.py draws
+/// the same design for the installer and exe icon.
 fn app_icon() -> eframe::egui::IconData {
     const N: usize = 64;
+    // Corner radius and the 1 px margin around the square.
+    const R: f32 = 14.0;
+    const M: f32 = 1.0;
     let mut rgba = vec![0u8; N * N * 4];
-    let c = (N as f32 - 1.0) / 2.0;
-    // (left x, top y) of each bar; bars run down to y = 44.
-    let bars = [(19.0, 26.0), (29.0, 18.0), (39.0, 30.0)];
+    // (left x, top y) of each bar; bars run down to y = 46.
+    let bars = [(18.0, 26.0), (29.0, 16.0), (40.0, 32.0)];
     for y in 0..N {
         for x in 0..N {
-            let (fx, fy) = (x as f32, y as f32);
-            let d = ((fx - c).powi(2) + (fy - c).powi(2)).sqrt();
+            // Pixel centre, and its distance outside the rounded square (signed).
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let half = N as f32 / 2.0 - M;
+            let qx = (fx - N as f32 / 2.0).abs() - (half - R);
+            let qy = (fy - N as f32 / 2.0).abs() - (half - R);
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - R;
             // Anti-aliased edge.
-            let alpha = (c + 0.5 - d).clamp(0.0, 1.0);
+            let alpha = (0.5 - outside).clamp(0.0, 1.0);
             if alpha == 0.0 {
                 continue;
             }
-            let bar = bars.iter().any(|&(bx, top)| fx >= bx && fx < bx + 6.0 && fy >= top && fy <= 44.0);
+            let (gx, gy) = (x as f32, y as f32);
+            let bar = bars.iter().any(|&(bx, top)| gx >= bx && gx < bx + 7.0 && gy >= top && gy <= 46.0);
             let rgb = if bar { [0, 0, 0] } else { theme::ACCENTS[0].1 };
             let i = (y * N + x) * 4;
             rgba[i..i + 3].copy_from_slice(&rgb);
