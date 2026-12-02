@@ -2192,6 +2192,20 @@ fn settings_view(app: &mut RustSpot, ui: &mut Ui) {
             });
             ui.add_space(18.0);
 
+            if crate::tray::SUPPORTED {
+                section_title(ui, "Window");
+                let mut on = app.cfg.close_to_tray;
+                if ui
+                    .checkbox(&mut on, "Closing the window (X) keeps rust_spot running in the system tray")
+                    .on_hover_text("Music keeps playing. Click the tray icon to bring the window back, or right-click it to quit.")
+                    .changed()
+                {
+                    app.cfg.close_to_tray = on;
+                    app.save_cfg();
+                }
+                ui.add_space(18.0);
+            }
+
             section_title(ui, "1. Spotify Soloist");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Download Soloist for Windows from");

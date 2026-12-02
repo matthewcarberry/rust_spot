@@ -190,6 +190,12 @@ pub struct RustSpot {
     pub spotify_logos: Option<(TextureHandle, TextureHandle)>,
     /// Automatic updates (see update.rs).
     pub updater: crate::update::Updater,
+    /// System tray icon for close-to-tray (see tray.rs).
+    tray: crate::tray::TrayState,
+    /// Hidden in the tray (window closed with close-to-tray on).
+    pub in_tray: bool,
+    /// Set by the tray's Quit, so the next close really quits.
+    quitting: bool,
 
     // Memory housekeeping (see mem.rs).
     trim_at: Option<Instant>,
@@ -266,6 +272,9 @@ impl RustSpot {
             toast: None,
             spotify_logos: None,
             updater: crate::update::Updater::idle(),
+            tray: crate::tray::TrayState::new(),
+            in_tray: false,
+            quitting: false,
             trim_at: Some(Instant::now() + TRIM_AFTER_START),
             last_trim: Instant::now().checked_sub(TRIM_MIN_GAP).unwrap_or_else(Instant::now),
             last_idle_sweep: Instant::now(),
@@ -383,6 +392,7 @@ impl RustSpot {
         self.draft.pins = self.cfg.pins.clone();
         self.draft.library_collapsed = self.cfg.library_collapsed;
         self.draft.show_now_playing = self.cfg.show_now_playing;
+        self.draft.close_to_tray = self.cfg.close_to_tray;
         self.draft.accent = self.cfg.accent.clone();
     }
 
@@ -1061,13 +1071,64 @@ impl RustSpot {
     }
 }
 
+impl RustSpot {
+    /// Close-to-tray: turns a click on the window's X into hiding the window,
+    /// and handles clicks on the tray icon and its menu.
+    fn tray_logic(&mut self, ctx: &egui::Context) {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && self.cfg.close_to_tray && !self.quitting && crate::tray::SUPPORTED {
+            let c = ctx.clone();
+            if self.tray.ensure(move || c.request_repaint()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.in_tray = true;
+                // Nothing is on screen: hand unused pages back right away.
+                self.trim_at = Some(Instant::now());
+            }
+        }
+        while let Some(action) = self.tray.next_action() {
+            match action {
+                crate::tray::Action::Show => {
+                    self.in_tray = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::Action::PlayPause => self.toggle_play(),
+                crate::tray::Action::Next => {
+                    if let Some(s) = &self.soloist {
+                        s.command("skip_next");
+                    }
+                }
+                crate::tray::Action::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        let tip = match &self.player.item {
+            Some(i) if !i.artists.is_empty() => format!("{} · {}", i.name, i.artists),
+            Some(i) => i.name.clone(),
+            None => "rust_spot".to_owned(),
+        };
+        self.tray.set_tooltip(&tip);
+    }
+}
+
 impl eframe::App for RustSpot {
+    /// Runs every frame, and also while the window is hidden in the tray
+    /// (when `ui` isn't called), so playback events, the sleep timer and the
+    /// tray keep working.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+        self.tray_logic(ctx);
+        self.housekeeping(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame_no += 1;
-        self.poll(&ctx);
         crate::ui::draw(self, ui);
-        self.housekeeping(&ctx);
         // Keep the progress bar moving while playing; otherwise stay idle (no CPU use).
         // Nothing is visible while minimised, so don't wake up at all then:
         // the drawing memory the trim released stays out of RAM.
