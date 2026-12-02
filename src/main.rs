@@ -13,9 +13,12 @@ mod ui;
 mod icons;
 mod mem;
 mod menu;
+mod update;
 mod worker;
 
 fn main() -> eframe::Result<()> {
+    // Handles Velopack's install/update/uninstall hooks; returns straight away otherwise.
+    update::startup();
     let options = eframe::NativeOptions {
         // OpenGL renderer: much smaller memory footprint than the wgpu backend.
         renderer: eframe::Renderer::Glow,

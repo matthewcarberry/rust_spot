@@ -2256,6 +2256,21 @@ fn settings_view(app: &mut RustSpot, ui: &mut Ui) {
                 .on_hover_text("The first figure matches the Memory column in Task Manager");
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             ui.label(RichText::new(format!("rust_spot {}", env!("CARGO_PKG_VERSION"))).color(SUBTEXT));
+            ui.add_space(18.0);
+
+            section_title(ui, "Updates");
+            ui.label(format!("Updates: {}", app.updater.state.describe()));
+            ui.horizontal(|ui| {
+                if app.updater.is_ready() {
+                    if ui.add(outline_button("Restart now")).clicked() {
+                        let ctx = ui.ctx().clone();
+                        app.restart_to_update(&ctx);
+                    }
+                } else if !app.updater.is_busy() && ui.add(outline_button("Check for updates")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    app.check_for_updates(&ctx);
+                }
+            });
         });
     });
 }

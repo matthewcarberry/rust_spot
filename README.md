@@ -4,7 +4,7 @@ A lightweight desktop music player for Spotify, written in Rust.
 
 rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**, and ideally under 80 MB in normal use.
 
-Version: **0.4.0**
+Version: **0.5.0**
 
 ## How it works
 
@@ -20,6 +20,23 @@ Because the audio comes from official Spotify software, nothing here works aroun
 - Windows 10 or 11 (x86_64). Linux and Apple Silicon macOS should also work, because Soloist supports them, but only Windows is targeted for now.
 - **Spotify Premium.** Both Soloist and Web API developer apps need it.
 - The Spotify app on your phone or another computer, used once for pairing.
+
+## Install
+
+1. Open the [latest release](https://github.com/matthewcarberry/rust_spot/releases/latest) and download **RustSpot-win-Setup.exe**.
+2. Run it. There are no questions to answer: rust_spot installs for your Windows user (no admin needed), adds a Start menu and desktop shortcut, and opens.
+
+**Windows SmartScreen warning.** rust_spot isn't signed with a paid code-signing certificate, so the first time you run the installer Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. This only happens for the installer, not for updates.
+
+rust_spot is installed to `%LOCALAPPDATA%\RustSpot`. To uninstall it, use **Settings > Apps > Installed apps** in Windows. Your settings and sign-in (in `%APPDATA%\rust_spot`) are kept.
+
+If you used an earlier version by running `rust_spot.exe` directly, install it as above and delete the old exe. Your settings carry over.
+
+### Automatic updates
+
+When rust_spot opens, it checks this repository's GitHub Releases in the background. If there's a newer version, it downloads it quietly and shows a short message. The update installs when you close rust_spot, so the next launch is the new version. To install it straight away, use **Restart now** in **Settings > Updates**. You can also click **Check for updates** there.
+
+The check runs on a short-lived background thread that ends once it's done, so it doesn't add to rust_spot's memory use while you listen. Only the installed version updates itself; a `rust_spot.exe` you built yourself doesn't.
 
 ## Setup (one time, about 10 minutes)
 
@@ -50,7 +67,7 @@ Soloist builds **expire after 90 days**. When yours expires, rust_spot will tell
 
 ### 4. Fill in Settings
 
-1. Start `rust_spot.exe`. The Settings page opens the first time.
+1. Start rust_spot from the Start menu. The Settings page opens the first time.
 2. Fill in the path to `soloist.exe`, your Soloist API key and your Client ID.
 3. Click **Save**.
 4. Click **Sign in to Spotify** and approve access in your browser.
@@ -130,6 +147,7 @@ Soloist runs as its own process. Its memory counts toward the total too.
 
 | What | Where (Windows) |
 | --- | --- |
+| The app (installed) | `%LOCALAPPDATA%\RustSpot` |
 | Settings | `%APPDATA%\rust_spot\config.json` |
 | Spotify sign-in token | `%APPDATA%\rust_spot\token.json` |
 | Soloist log | `%APPDATA%\rust_spot\soloist.log` |
@@ -140,6 +158,12 @@ To sign out, use the account menu (top right). Deleting the Soloist data folder 
 ## Versioning
 
 New features bump the minor version (0.1.0 → 0.2.0). Bug fixes bump the patch version (0.1.0 → 0.1.1).
+
+## Releases
+
+Every push to `main` runs `.github/workflows/release.yml`. If there's no GitHub Release for the version in `Cargo.toml` yet, it builds the installer with [Velopack](https://velopack.io) and publishes the release, and installed copies update themselves from it. So bumping the version in a merged pull request is all it takes to ship it. Pull requests build the installer too and attach it to the workflow run as **rust_spot-installer**, for testing before merging.
+
+The installer and shortcut icon is `assets/rust_spot.ico`, made by `tools/make_icon.py`.
 
 ## License
 
