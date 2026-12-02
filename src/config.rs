@@ -35,6 +35,8 @@ pub struct Config {
     pub library_collapsed: bool,
     /// Show the Now Playing panel on the right.
     pub show_now_playing: bool,
+    /// Closing the window (X) hides rust_spot to the system tray instead of quitting.
+    pub close_to_tray: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -80,6 +82,7 @@ impl Default for Config {
             pins: Vec::new(),
             library_collapsed: false,
             show_now_playing: true,
+            close_to_tray: false,
         }
     }
 }

@@ -13,6 +13,7 @@ mod ui;
 mod icons;
 mod mem;
 mod menu;
+mod tray;
 mod update;
 mod worker;
 
@@ -42,38 +43,13 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// A 64 px blue rounded square with three equaliser bars, drawn in code.
-/// It's deliberately not a circle or Spotify green: Spotify's design rules
-/// don't allow app icons that look like their logo. tools/make_icon.py draws
-/// the same design for the installer and exe icon.
-fn app_icon() -> eframe::egui::IconData {
-    const N: usize = 64;
-    // Corner radius and the 1 px margin around the square.
-    const R: f32 = 14.0;
-    const M: f32 = 1.0;
-    let mut rgba = vec![0u8; N * N * 4];
-    // (left x, top y) of each bar; bars run down to y = 46.
-    let bars = [(18.0, 26.0), (29.0, 16.0), (40.0, 32.0)];
-    for y in 0..N {
-        for x in 0..N {
-            // Pixel centre, and its distance outside the rounded square (signed).
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let half = N as f32 / 2.0 - M;
-            let qx = (fx - N as f32 / 2.0).abs() - (half - R);
-            let qy = (fy - N as f32 / 2.0).abs() - (half - R);
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - R;
-            // Anti-aliased edge.
-            let alpha = (0.5 - outside).clamp(0.0, 1.0);
-            if alpha == 0.0 {
-                continue;
-            }
-            let (gx, gy) = (x as f32, y as f32);
-            let bar = bars.iter().any(|&(bx, top)| gx >= bx && gx < bx + 7.0 && gy >= top && gy <= 46.0);
-            let rgb = if bar { [0, 0, 0] } else { theme::ACCENTS[0].1 };
-            let i = (y * N + x) * 4;
-            rgba[i..i + 3].copy_from_slice(&rgb);
-            rgba[i + 3] = (alpha * 255.0) as u8;
-        }
-    }
-    eframe::egui::IconData { rgba, width: N as u32, height: N as u32 }
+/// The window and tray icon: Spotify's official icon at 64 px (from the
+/// icon download on Spotify's design page, resized only). A small icon keeps
+/// memory down: eframe holds on to the icon's pixels for the life of the app.
+pub(crate) fn app_icon() -> eframe::egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/spotify_icon_64.png"))
+        .expect("bundled icon")
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    eframe::egui::IconData { rgba: img.into_raw(), width, height }
 }
