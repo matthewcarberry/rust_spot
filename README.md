@@ -132,7 +132,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ## Why it uses little memory
 
-- On Windows, the Segoe UI font files are memory-mapped rather than copied into the app, so those pages are shared with Windows and other apps instead of counting as rust_spot's own memory (about 2 MB less in Task Manager).
+- On Windows, the Segoe UI font files are memory-mapped rather than copied into the app, so those pages are shared with Windows and other apps instead of counting as rust_spot's own memory (about 1.5 MB less private memory committed).
 - Hidden in the tray, nothing is drawn at all, and unused pages are handed back to Windows straight away.
 - The UI uses [egui](https://github.com/emilk/egui) with the OpenGL renderer instead of a web browser engine.
 - Long track lists are virtualised: only the visible rows are drawn.

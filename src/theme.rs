@@ -143,7 +143,7 @@ pub fn apply_visuals(ctx: &egui::Context) {
 /// On Windows the file is memory-mapped rather than read into the heap. The
 /// mapped pages are backed by the font file itself (and shared with every
 /// other app using Segoe UI), so they don't count toward rust_spot's private
-/// memory, which saves about 2 MB in Task Manager.
+/// memory (about 1.5 MB less private memory committed).
 fn system_font(names: &[&str]) -> Option<epaint_blob::Blob> {
     let dir = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"))?;
     names.iter().find_map(|n| epaint_blob::open(&dir.join(n)))
