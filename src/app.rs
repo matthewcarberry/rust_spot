@@ -186,6 +186,8 @@ pub struct RustSpot {
     pub frame_no: u64,
 
     pub toast: Option<(String, Instant)>,
+    /// Spotify's logo (green, white), loaded on first use. See ui::spotify_logo.
+    pub spotify_logos: Option<(TextureHandle, TextureHandle)>,
     /// Automatic updates (see update.rs).
     pub updater: crate::update::Updater,
 
@@ -262,6 +264,7 @@ impl RustSpot {
             avg_colors: HashMap::new(),
             frame_no: 0,
             toast: None,
+            spotify_logos: None,
             updater: crate::update::Updater::idle(),
             trim_at: Some(Instant::now() + TRIM_AFTER_START),
             last_trim: Instant::now().checked_sub(TRIM_MIN_GAP).unwrap_or_else(Instant::now),

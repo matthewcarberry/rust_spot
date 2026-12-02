@@ -165,6 +165,12 @@ Every push to `main` runs `.github/workflows/release.yml`. If there's no GitHub 
 
 The installer and shortcut icon is `assets/rust_spot.ico`, made by `tools/make_icon.py`.
 
+## Branding
+
+Following [Spotify's design guidelines](https://developer.spotify.com/documentation/design), rust_spot shows Spotify's official full logo wherever it shows Spotify content: in the top bar and under the artwork in Now Playing. Clicking it opens Spotify. The files in `assets/spotify_logo_*.png` are Spotify's own (from their 2024 full-logo download), only resized. They're shown at least 70 px wide, green only on black and white elsewhere, with clear space around them and never over artwork.
+
+rust_spot's own icon is deliberately a blue rounded square, because the guidelines don't allow an app's own icon to look like Spotify's logo (Spotify Green, the circle or the waves).
+
 ## License
 
 MIT. Spotify, Spotify Connect and Soloist are trademarks of Spotify AB. This project is not affiliated with Spotify.
