@@ -186,6 +186,10 @@ pub struct RustSpot {
     pub frame_no: u64,
 
     pub toast: Option<(String, Instant)>,
+    /// Spotify's logo (green, white), loaded on first use. See ui::spotify_logo.
+    pub spotify_logos: Option<(TextureHandle, TextureHandle)>,
+    /// Automatic updates (see update.rs).
+    pub updater: crate::update::Updater,
 
     // Memory housekeeping (see mem.rs).
     trim_at: Option<Instant>,
@@ -260,6 +264,8 @@ impl RustSpot {
             avg_colors: HashMap::new(),
             frame_no: 0,
             toast: None,
+            spotify_logos: None,
+            updater: crate::update::Updater::idle(),
             trim_at: Some(Instant::now() + TRIM_AFTER_START),
             last_trim: Instant::now().checked_sub(TRIM_MIN_GAP).unwrap_or_else(Instant::now),
             last_idle_sweep: Instant::now(),
@@ -299,6 +305,7 @@ impl RustSpot {
             }
             return app;
         }
+        app.check_for_updates(&cc.egui_ctx);
         if app.cfg.is_complete() {
             app.start_services(&cc.egui_ctx);
         } else {
@@ -306,6 +313,26 @@ impl RustSpot {
             app.auth = Auth::NeedSignIn;
         }
         app
+    }
+
+    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
+        let c = ctx.clone();
+        self.updater.check(move || c.request_repaint());
+    }
+
+    /// Installs a downloaded update and restarts into the new version.
+    pub fn restart_to_update(&mut self, ctx: &egui::Context) {
+        let had_soloist = self.soloist.is_some();
+        if let Some(s) = self.soloist.take() {
+            s.shutdown();
+        }
+        // On success this doesn't return: the updater installs and relaunches.
+        if let Err(e) = self.updater.restart_now() {
+            self.toast(format!("Couldn't install the update: {e}"));
+            if had_soloist {
+                self.start_services(ctx);
+            }
+        }
     }
 
     pub fn start_services(&mut self, ctx: &egui::Context) {
@@ -692,6 +719,9 @@ impl RustSpot {
     // Background events
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(v) = self.updater.poll() {
+            self.toast(format!("rust_spot {v} is ready. It installs when you close the app, or use Restart now in Settings."));
+        }
         while let Ok(r) = self.api_rx.try_recv() {
             match r {
                 Response::NeedSignIn => {
@@ -1051,6 +1081,7 @@ impl eframe::App for RustSpot {
         if let Some(s) = self.soloist.take() {
             s.shutdown();
         }
+        self.updater.install_on_exit();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -289,6 +289,37 @@ fn pin_dialog(app: &mut RustSpot, ctx: &egui::Context) {
 // ---------------------------------------------------------------------------
 // Top bar
 
+/// Spotify's official full logo, which Spotify's design rules require next to
+/// their content. Files are Spotify's own (assets/spotify_logo_*.png, resized
+/// only). Rules followed: never below 70 px wide, green only on black, white
+/// on other dark backgrounds, clear space of half the logo's height around it,
+/// never over artwork. Clicking it opens the Spotify app.
+fn spotify_logo(app: &mut RustSpot, ui: &mut Ui, green: bool, height: f32) {
+    let (g, w) = app.spotify_logos.get_or_insert_with(|| {
+        let load = |name: &str, bytes: &[u8]| {
+            let img = image::load_from_memory(bytes).expect("bundled logo").to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            ui.ctx().load_texture(name, color, egui::TextureOptions::LINEAR)
+        };
+        (
+            load("spotify-logo-green", include_bytes!("../assets/spotify_logo_green.png")),
+            load("spotify-logo-white", include_bytes!("../assets/spotify_logo_white.png")),
+        )
+    });
+    let tex = if green { g.clone() } else { w.clone() };
+    let size = tex.size_vec2();
+    let width = (height * size.x / size.y).max(70.0);
+    let height = width * size.y / size.x;
+    let resp = ui
+        .add(egui::Image::new((tex.id(), Vec2::new(width, height))).sense(Sense::click()))
+        .on_hover_text("Open Spotify")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() && open::that("spotify:").is_err() {
+        let _ = open::that("https://open.spotify.com");
+    }
+}
+
 fn top_bar(app: &mut RustSpot, ui: &mut Ui) {
     let full = ui.available_rect_before_wrap();
     // Left: back / forward.
@@ -304,6 +335,9 @@ fn top_bar(app: &mut RustSpot, ui: &mut Ui) {
                 app.go_forward();
             }
         });
+        // Clear space of at least half the logo's height on each side.
+        ui.add_space(16.0);
+        spotify_logo(app, ui, true, 24.0);
     });
 
     // Center: home + search.
@@ -685,6 +719,9 @@ fn now_playing(app: &mut RustSpot, ui: &mut Ui) {
     let w = ui.available_width();
     let (img, _) = ui.allocate_exact_size(Vec2::splat(w), Sense::hover());
     cover(app, ui, img, item.cover.as_deref(), Icon::Note, 8.0);
+    // Attribution for the song shown, below (never over) the artwork.
+    ui.add_space(12.0);
+    spotify_logo(app, ui, false, 21.0);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         let tw = ui.available_width() - 76.0;
@@ -2256,6 +2293,21 @@ fn settings_view(app: &mut RustSpot, ui: &mut Ui) {
                 .on_hover_text("The first figure matches the Memory column in Task Manager");
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             ui.label(RichText::new(format!("rust_spot {}", env!("CARGO_PKG_VERSION"))).color(SUBTEXT));
+            ui.add_space(18.0);
+
+            section_title(ui, "Updates");
+            ui.label(format!("Updates: {}", app.updater.state.describe()));
+            ui.horizontal(|ui| {
+                if app.updater.is_ready() {
+                    if ui.add(outline_button("Restart now")).clicked() {
+                        let ctx = ui.ctx().clone();
+                        app.restart_to_update(&ctx);
+                    }
+                } else if !app.updater.is_busy() && ui.add(outline_button("Check for updates")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    app.check_for_updates(&ctx);
+                }
+            });
         });
     });
 }
