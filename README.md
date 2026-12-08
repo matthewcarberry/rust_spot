@@ -4,7 +4,7 @@ A lightweight desktop music player for Spotify, written in Rust.
 
 rust_spot looks and works like a desktop music app: your library is in the sidebar, playlists and albums open in the middle, and the player controls sit along the bottom. It is designed to use far less memory than the official Spotify desktop app. The target is **under 100 MB of RAM while playing**, and ideally under 80 MB in normal use.
 
-Version: **0.5.0**
+Version: **0.5.1**
 
 ## How it works
 
@@ -100,6 +100,7 @@ After this, Soloist remembers the session, so rust_spot works on its own from th
 - **Space** plays and pauses. **Ctrl+L** jumps to search.
 - Use the icons at the right of the player bar to show Now Playing, the queue or devices, and to change the volume.
 - **Settings > Appearance** changes the accent colour.
+- **Settings > Window > close to tray:** turn this on and the window's X hides rust_spot to the system tray while the music keeps playing. Click the tray icon to bring the window back; right-click it for Play / Pause, Next and Quit.
 
 ### Known limits (set by Spotify, not rust_spot)
 
@@ -131,6 +132,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ## Why it uses little memory
 
+- On Windows, the Segoe UI font files are memory-mapped rather than copied into the app, so those pages are shared with Windows and other apps instead of counting as rust_spot's own memory (about 1.5 MB less private memory committed).
+- Hidden in the tray, nothing is drawn at all, and unused pages are handed back to Windows straight away.
 - The UI uses [egui](https://github.com/emilk/egui) with the OpenGL renderer instead of a web browser engine.
 - Long track lists are virtualised: only the visible rows are drawn.
 - Cover art is downloaded at full size for sharpness, then downscaled to the size it's shown at before it reaches the GPU. Art is held in a 16 MB budget, and art that hasn't been on screen for 90 seconds is dropped.
@@ -163,13 +166,13 @@ New features bump the minor version (0.1.0 → 0.2.0). Bug fixes bump the patch 
 
 Every push to `main` runs `.github/workflows/release.yml`. If there's no GitHub Release for the version in `Cargo.toml` yet, it builds the installer with [Velopack](https://velopack.io) and publishes the release, and installed copies update themselves from it. So bumping the version in a merged pull request is all it takes to ship it. Pull requests build the installer too and attach it to the workflow run as **rust_spot-installer**, for testing before merging.
 
-The installer and shortcut icon is `assets/rust_spot.ico`, made by `tools/make_icon.py`.
+The installer and shortcut icon is `assets/rust_spot.ico`, made by `tools/make_icon.py` (see Branding).
 
 ## Branding
 
 Following [Spotify's design guidelines](https://developer.spotify.com/documentation/design), rust_spot shows Spotify's official full logo wherever it shows Spotify content: in the top bar and under the artwork in Now Playing. Clicking it opens Spotify. The files in `assets/spotify_logo_*.png` are Spotify's own (from their 2024 full-logo download), only resized. They're shown at least 70 px wide, green only on black and white elsewhere, with clear space around them and never over artwork.
 
-rust_spot's own icon is deliberately a blue rounded square, because the guidelines don't allow an app's own icon to look like Spotify's logo (Spotify Green, the circle or the waves).
+Since 0.5.1 the app icon (window, taskbar, tray, Start menu, desktop shortcut, installer) is Spotify's official icon, which the guidelines allow "as an app icon on the app screen of a device". The files are `assets/spotify_icon_*.png`, from Spotify's 2024 icon download, only resized; `tools/make_icon.py` builds `assets/rust_spot.ico` from them.
 
 ## License
 

@@ -1,6 +1,6 @@
 [package]
 name = "rust_spot"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "A lightweight desktop music player for Spotify, built on Spotify Soloist"
 license = "MIT"
@@ -21,6 +21,12 @@ open = "5"
 # Installer and self-update from GitHub Releases.
 velopack = "=1.3.39-g8d2844f"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# System tray icon for "close to tray" (Windows only).
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
+# Maps system font files instead of copying them into the heap.
+memmap2 = "0.9"
 
 [build-dependencies]
 winresource = "0.1"
